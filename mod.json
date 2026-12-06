@@ -1,13 +1,15 @@
 {
 	"geode": "6.0.0",
 	"gd": {
-		"win": "2.2091"
+		"win": "2.2091",
+		"android": "2.2091",
+		"ios": "2.2091"
 	},
 	"id": "pester.connect",
 	"name": "Connect",
-	"version": "v1.0.0",
+	"version": "v1.1.0",
 	"developer": "Pester",
-	"description": "Connects Claude (through MCP) to Geometry Dash: Claude can build in the editor, open and play levels, and read and write level files.",
+	"description": "Connects Claude (through MCP) to Geometry Dash on PC or phone: Claude can build in the editor, open and play levels, and read and write level files.",
 	"tags": [
 		"editor",
 		"utility"
@@ -15,8 +17,8 @@
 	"settings": {
 		"enabled": {
 			"type": "bool",
-			"name": "Let Claude connect",
-			"description": "Run the local connection Claude uses. Only programs on this computer can reach it. Restart GD after changing this.",
+			"name": "Let Claude connect on this PC",
+			"description": "PC only: run the local connection Claude Desktop on this computer uses. Only programs on this computer can reach it. Restart GD after changing this.",
 			"default": true
 		},
 		"port": {
@@ -26,6 +28,12 @@
 			"default": 47390,
 			"min": 1024,
 			"max": 65535
+		},
+		"remote": {
+			"type": "bool",
+			"name": "Remote connection (pair code)",
+			"description": "Let Claude reach this GD from Claude Desktop on another device, using your pair code (tap the AI button on the main menu). Needed on phones.",
+			"default": true
 		},
 		"check-updates": {
 			"type": "bool",

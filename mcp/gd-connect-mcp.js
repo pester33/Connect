@@ -7,13 +7,16 @@ const http = require("http");
 const readline = require("readline");
 
 const PORT = Number(process.env.GD_CONNECT_PORT || 47390);
-const SERVER_INFO = { name: "geometry-dash-connect", version: "1.0.0" };
+// Pair code from the Connect popup in GD (the AI button on the main menu): lets Claude reach GD on your phone
+const CODE = (process.env.GD_CONNECT_CODE || "").trim().toUpperCase();
+const FIREBASE = (process.env.GD_CONNECT_FIREBASE || "https://playground-z-1daf9-default-rtdb.firebaseio.com").replace(/\/+$/, "");
+const SERVER_INFO = { name: "geometry-dash-connect", version: "1.1.0" };
 
 // ---------------------------------------------------------------------------
 // Talking to the mod
 // ---------------------------------------------------------------------------
 
-function callGD(payload, path = "/cmd") {
+function callLocal(payload, path = "/cmd") {
   return new Promise((resolve) => {
     const body = Buffer.from(JSON.stringify(payload));
     const req = http.request(
@@ -42,14 +45,66 @@ function callGD(payload, path = "/cmd") {
     req.on("error", (e) =>
       resolve({
         ok: false,
+        notRunning: e.code === "ECONNREFUSED",
         error:
           e.code === "ECONNREFUSED"
-            ? `Geometry Dash isn't reachable on port ${PORT}. Open GD with the Connect mod installed (and "Let Claude connect" on).`
+            ? `Geometry Dash isn't open on this PC (nothing on port ${PORT}).`
             : `Couldn't reach GD: ${e.message}`,
       })
     );
     req.end(body);
   });
+}
+
+// Through Firebase: drop the command under the pair code, wait for GD on the phone to answer
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function callRemote(payload) {
+  const base = `${FIREBASE}/connect/${encodeURIComponent(CODE)}`;
+  try {
+    const sent = await fetch(`${base}/cmd.json`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ p: JSON.stringify(payload), t: { ".sv": "timestamp" } }),
+    });
+    if (!sent.ok) {
+      return { ok: false, error: sent.status === 401 || sent.status === 403
+        ? "Firebase refused the command. Check the pair code (12 characters) and the database rules."
+        : `Firebase error ${sent.status}` };
+    }
+    const { name: id } = await sent.json();
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      await sleep(350);
+      const res = await fetch(`${base}/res/${id}.json`);
+      if (!res.ok) continue;
+      const answer = await res.json();
+      if (answer && typeof answer.r === "string") {
+        fetch(`${base}/res/${id}.json`, { method: "DELETE" }).catch(() => {});
+        try {
+          return JSON.parse(answer.r);
+        } catch {
+          return { ok: false, error: "Bad answer from GD" };
+        }
+      }
+    }
+    // nobody picked it up: take it back so it doesn't run later by surprise
+    fetch(`${base}/cmd/${id}.json`, { method: "DELETE" }).catch(() => {});
+    return { ok: false, error: "GD on your phone didn't answer. Is GD open with Connect, and is the pair code right?" };
+  } catch (e) {
+    return { ok: false, error: `Couldn't reach Firebase: ${e.message}` };
+  }
+}
+
+// GD on this PC first; if it isn't open there, GD on the phone (when a pair code is set)
+async function callGD(payload) {
+  const local = await callLocal(payload);
+  if (!local.notRunning) return local;
+  if (CODE.length >= 12) return callRemote(payload);
+  return {
+    ok: false,
+    error: `${local.error} Open GD with the Connect mod. To use GD on your phone, set GD_CONNECT_CODE to the pair code from the Connect popup (AI button on GD's main menu).`,
+  };
 }
 
 // ---------------------------------------------------------------------------

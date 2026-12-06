@@ -1,6 +1,6 @@
 # Connect: Claude ↔ Geometry Dash (Geode mod + MCP bridge)
 
-Lets Claude control Geometry Dash on your PC: build in the editor, open and play levels, and read/write level files.
+Lets Claude control Geometry Dash on your PC or phone: build in the editor, open and play levels, and read/write level files.
 
 How it works: the **Connect** mod runs a small server inside GD at `127.0.0.1:47390` (only this computer can reach it).
 The **MCP bridge** (`mcp/gd-connect-mcp.js`) is started by Claude and passes Claude's tool calls to the mod.
@@ -9,7 +9,7 @@ The **MCP bridge** (`mcp/gd-connect-mcp.js`) is started by Claude and passes Cla
 - **GD 2.2091** (Geode 6.0.0): https://github.com/pester33/Connect/releases/download/latest-build-2.2091/pester.connect.geode
 - **GD 2.2081** (Geode 5.11.2): https://github.com/pester33/Connect/releases/download/latest-build/pester.connect.geode
 
-Windows only. Open GD: the main menu says **"Connect is ready for Claude"**.
+Windows, Android and iOS (iOS on GD 2.2091 only). On PC the main menu says **"Connect is ready for Claude"**.
 
 ## 2. Get the bridge
 Install [Node.js](https://nodejs.org) (18 or newer). Download
@@ -34,6 +34,20 @@ Then restart Claude Desktop. **Claude Code**: `claude mcp add geometry-dash -- n
 
 If you change the port in the mod's settings, add `"env": { "GD_CONNECT_PORT": "12345" }` next to `"args"`.
 
+## GD on your phone
+1. Install the mod on your phone and tap the blue **AI** button on GD's main menu. It shows your **pair code** (like `K7QM-2XRP-91TD`).
+2. On your PC, add the code to the bridge's settings in `claude_desktop_config.json`:
+   ```json
+   "geometry-dash": {
+     "command": "node",
+     "args": ["C:\\Users\\YOU\\gd-connect-mcp.js"],
+     "env": { "GD_CONNECT_CODE": "K7QM-2XRP-91TD" }
+   }
+   ```
+3. Restart Claude Desktop. The bridge tries GD on your PC first, and if it isn't open there, it reaches your phone through Firebase.
+
+**New code** in the popup makes a fresh code; the old one stops working right away.
+
 ## Tools Claude gets
 | Tool | What it does |
 |---|---|
@@ -49,5 +63,6 @@ If you change the port in the mod's settings, add `"env": { "GD_CONNECT_PORT": "
 
 ## Safety
 - The server only listens on `127.0.0.1`, so nothing outside your PC can connect.
+- The phone connection goes through Firebase under your pair code: only someone who knows the code can send commands. Make a new code any time.
 - Requests must carry the `X-GD-Connect` header, and anything sent from a web page is refused, so websites can't control GD.
 - Turn it off any time in the mod's settings ("Let Claude connect").

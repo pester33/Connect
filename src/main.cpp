@@ -2,7 +2,11 @@
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/utils/web.hpp>
 #include <Geode/utils/async.hpp>
+#include <Geode/utils/random.hpp>
+#include <Geode/ui/BasedButtonSprite.hpp>
+#include <Geode/ui/Popup.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -475,7 +479,12 @@ static void dispatch(matjson::Value const& req, Reply reply) {
             int channel = static_cast<int>(num(req, "channel"));
             auto settings = ed->m_levelSettings ? ed->m_levelSettings->m_effectManager : nullptr;
             if (!settings || channel <= 0) return reply(fail("Give a color channel (1-999, or 1000 = BG, 1001 = Ground, 1002 = Line, 1009 = Ground 2)"));
+#ifdef GEODE_IS_IOS
+            auto& vec = settings->m_colorActionVector;
+            auto action = channel < static_cast<int>(vec.size()) ? vec[channel] : nullptr;
+#else
             auto action = settings->getColorAction(channel);
+#endif
             if (!action) return reply(fail("That color channel doesn't exist"));
             ccColor3B color = {
                 static_cast<GLubyte>(std::clamp(num(req, "r", 255), 0.0, 255.0)),
@@ -492,11 +501,22 @@ static void dispatch(matjson::Value const& req, Reply reply) {
                 action->m_toOpacity = op;
                 action->m_currentOpacity = op;
             }
+#ifdef GEODE_IS_IOS
+            // also set it in the live editor (no transferDefaultColors on iOS)
+            if (ed->m_effectManager && channel < static_cast<int>(ed->m_effectManager->m_colorActionVector.size())) {
+                if (auto live = ed->m_effectManager->m_colorActionVector[channel]) {
+                    live->m_fromColor = live->m_toColor = live->m_color = color;
+                    live->m_blending = action->m_blending;
+                    live->m_fromOpacity = live->m_toOpacity = live->m_currentOpacity = action->m_fromOpacity;
+                }
+            }
+#else
             if (ed->m_effectManager) {
                 ed->transferDefaultColors(settings, ed->m_effectManager);
                 ed->m_effectManager->calculateBaseActiveColors();
                 ed->m_effectManager->processInheritedColors();
             }
+#endif
             return reply(ok());
         }
 
@@ -543,6 +563,134 @@ static void dispatch(matjson::Value const& req, Reply reply) {
     reply(fail(fmt::format("Unknown command \"{}\"", cmd)));
 }
 
+// ---------------------------------------------------------------------------
+// Remote connection (phones): commands come through Firebase, under your pair code
+// ---------------------------------------------------------------------------
+
+static constexpr auto FIREBASE_URL = "https://playground-z-1daf9-default-rtdb.firebaseio.com";
+
+static void setTimeout(web::WebRequest& req, int secs);
+
+static std::string newPairCode() {
+    static constexpr char chars[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    std::string code;
+    for (int i = 0; i < 12; i++) {
+        if (i == 4 || i == 8) code += '-';
+        code += chars[geode::utils::random::generate<uint64_t>() % (sizeof(chars) - 1)];
+    }
+    return code;
+}
+
+static std::string pairCode() {
+    auto code = Mod::get()->getSavedValue<std::string>("pair-code", "");
+    if (code.size() < 12) {
+        code = newPairCode();
+        Mod::get()->setSavedValue<std::string>("pair-code", code);
+    }
+    return code;
+}
+
+class RelayPoller : public CCObject {
+public:
+    async::TaskHolder<web::WebResponse> m_pollTask;
+    std::array<async::TaskHolder<web::WebResponse>, 24> m_sendTasks; // used in turn
+    size_t m_nextSend = 0;
+    std::unordered_set<std::string> m_handled;
+    bool m_polling = false;
+    int m_failures = 0;
+    std::string m_status = "Starting...";
+    std::chrono::steady_clock::time_point m_lastCommand {};
+    bool m_hadCommand = false;
+
+    static RelayPoller* get() {
+        static RelayPoller* p = [] {
+            auto p = new RelayPoller();
+            p->retain(); // lives for the whole game
+            return p;
+        }();
+        return p;
+    }
+
+    void start() {
+        CCDirector::sharedDirector()->getScheduler()->scheduleSelector(
+            schedule_selector(RelayPoller::tick), this, 0.6f, false);
+    }
+
+    std::string base() const {
+        return fmt::format("{}/connect/{}", FIREBASE_URL, pairCode());
+    }
+
+    web::WebRequest request() {
+        web::WebRequest req;
+        setTimeout(req, 15);
+        return req;
+    }
+
+    // keeps each upload alive until it's done
+    void fire(web::WebRequest req, std::string method, std::string url) {
+        auto& holder = m_sendTasks[m_nextSend++ % m_sendTasks.size()];
+        holder.spawn(req.send(method, url), [](web::WebResponse res) {
+            if (!res.ok()) log::warn("[connect] relay upload failed: HTTP {}", res.code());
+        });
+    }
+
+    void tick(float) {
+        if (m_polling || !Mod::get()->getSettingValue<bool>("remote")) return;
+        m_polling = true;
+        m_pollTask.spawn(this->request().get(this->base() + "/cmd.json"), [this](web::WebResponse res) {
+            m_polling = false;
+            if (!res.ok()) {
+                m_failures++;
+                m_status = res.code() == 401 || res.code() == 403
+                    ? "Firebase refused it (check the database rules)"
+                    : fmt::format("Can't reach Firebase (HTTP {})", res.code());
+                return;
+            }
+            m_failures = 0;
+            m_status = "Waiting for Claude";
+            auto json = res.json().unwrapOr(matjson::Value());
+            if (!json.isObject()) return;
+            std::vector<std::pair<std::string, std::string>> cmds;
+            for (auto& [id, value] : json) {
+                if (m_handled.contains(id)) continue;
+                cmds.push_back({ id, value["p"].asString().unwrapOr("") });
+            }
+            std::sort(cmds.begin(), cmds.end()); // Firebase push IDs sort by time
+            for (auto& [id, payload] : cmds) this->run(id, payload);
+        });
+    }
+
+    void run(std::string id, std::string payload) {
+        m_handled.insert(id);
+        m_lastCommand = std::chrono::steady_clock::now();
+        m_hadCommand = true;
+        auto answered = std::make_shared<bool>(false);
+        Reply reply = [this, id, answered](matjson::Value v) {
+            if (*answered) return;
+            *answered = true;
+            // the answer goes back as a string, so Firebase can't reshape it
+            auto put = this->request();
+            put.bodyJSON(matjson::makeObject({ { "r", v.dump(matjson::NO_INDENTATION) } }));
+            this->fire(std::move(put), "PUT", this->base() + "/res/" + id + ".json");
+            this->fire(this->request(), "DELETE", this->base() + "/cmd/" + id + ".json");
+        };
+        auto parsed = matjson::parse(payload);
+        if (!parsed) return reply(fail("Bad command"));
+        try {
+            dispatch(parsed.unwrap(), reply);
+        } catch (std::exception const& e) {
+            reply(fail(fmt::format("GD error: {}", e.what())));
+        }
+    }
+
+    std::string lastCommandText() const {
+        if (!m_hadCommand) return "Claude hasn't connected yet";
+        auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_lastCommand).count();
+        if (secs < 60) return fmt::format("Claude connected {}s ago", secs);
+        return fmt::format("Claude connected {}m ago", secs / 60);
+    }
+};
+
 // Runs on the server thread: hands the command to GD's main thread and waits for the answer
 static std::string handleRequest(std::string const& path, std::string const& body, bool) {
     if (path == "/ping") return R"({"ok":true,"data":"pong"})";
@@ -580,6 +728,9 @@ static std::string s_serverError;
 static bool s_serverStarted = false;
 
 $on_mod(Loaded) {
+#ifndef GEODE_IS_DESKTOP
+    return; // phones use the remote connection (pair code) instead
+#endif
     if (!Mod::get()->getSettingValue<bool>("enabled")) return;
     int port = static_cast<int>(Mod::get()->getSettingValue<int64_t>("port"));
     s_serverError = startConnectServer(port, handleRequest);
@@ -648,17 +799,124 @@ static void checkForUpdate() {
     });
 }
 
+
+// ---------------------------------------------------------------------------
+// The Connect popup: pair code, status
+// ---------------------------------------------------------------------------
+
+class ConnectPopup : public Popup {
+protected:
+    static constexpr float W = 320.f;
+    static constexpr float H = 230.f;
+    CCNode* m_content = nullptr;
+
+    bool init() {
+        if (!Popup::init(W, H)) return false;
+        this->setTitle("Connect");
+        this->rebuild();
+        this->schedule(schedule_selector(ConnectPopup::refresh), 1.f);
+        return true;
+    }
+
+    void refresh(float) { this->rebuild(); }
+
+    CCLabelBMFont* text(std::string const& str, char const* font, float scale, CCPoint pos, ccColor3B color = { 255, 255, 255 }) {
+        auto lbl = CCLabelBMFont::create(str.c_str(), font);
+        lbl->setScale(scale);
+        lbl->setColor(color);
+        lbl->setPosition(pos);
+        lbl->limitLabelWidth(W - 30.f, scale, 0.2f);
+        m_content->addChild(lbl);
+        return lbl;
+    }
+
+    void rebuild() {
+        if (m_content) m_content->removeFromParent();
+        m_content = CCNode::create();
+        m_mainLayer->addChild(m_content);
+        auto menu = CCMenu::create();
+        menu->setPosition({ 0.f, 0.f });
+        m_content->addChild(menu);
+        auto relay = RelayPoller::get();
+
+#ifdef GEODE_IS_DESKTOP
+        this->text(s_serverStarted ? "This PC: ready, no code needed" : fmt::format("This PC: off ({})", s_serverError.empty() ? "turned off in settings" : s_serverError),
+            "chatFont.fnt", 0.6f, { W / 2, H - 50.f }, s_serverStarted ? ccColor3B { 140, 255, 140 } : ccColor3B { 255, 150, 150 });
+        this->text("Pair code (for using another device):", "chatFont.fnt", 0.5f, { W / 2, H - 75.f }, { 200, 200, 200 });
+#else
+        this->text("Put this code in Claude Desktop:", "chatFont.fnt", 0.6f, { W / 2, H - 55.f }, { 200, 210, 255 });
+#endif
+        auto codeBg = CCLayerColor::create({ 0, 0, 0, 90 }, 240.f, 36.f);
+        codeBg->setPosition({ W / 2 - 120.f, H - 120.f });
+        m_content->addChild(codeBg);
+        this->text(pairCode(), "bigFont.fnt", 0.6f, { W / 2, H - 102.f });
+
+        auto copy = CCMenuItemExt::createSpriteExtra(ButtonSprite::create("Copy", "goldFont.fnt", "GJ_button_01.png", 0.7f), [](auto) {
+            utils::clipboard::write(pairCode());
+            Notification::create("Pair code copied", NotificationIcon::Success)->show();
+        });
+        copy->setPosition({ W / 2 - 55.f, H - 145.f });
+        menu->addChild(copy);
+        auto fresh = CCMenuItemExt::createSpriteExtra(ButtonSprite::create("New code", "goldFont.fnt", "GJ_button_04.png", 0.7f), [this](auto) {
+            createQuickPopup("New pair code", "Make a new code? The old one stops working, so you'll need to put the new one in Claude Desktop.",
+                "Cancel", "New code", [this](auto, bool yes) {
+                    if (!yes) return;
+                    Mod::get()->setSavedValue<std::string>("pair-code", newPairCode());
+                    this->rebuild();
+                });
+        });
+        fresh->setPosition({ W / 2 + 60.f, H - 145.f });
+        menu->addChild(fresh);
+
+        bool remoteOn = Mod::get()->getSettingValue<bool>("remote");
+        this->text(remoteOn ? relay->m_status : "Remote connection is off in settings", "chatFont.fnt", 0.5f, { W / 2, 48.f },
+            remoteOn && relay->m_failures == 0 ? ccColor3B { 200, 200, 200 } : ccColor3B { 255, 150, 150 });
+        this->text(relay->lastCommandText(), "chatFont.fnt", 0.55f, { W / 2, 28.f }, relay->m_hadCommand ? ccColor3B { 140, 255, 140 } : ccColor3B { 200, 200, 200 });
+    }
+
+public:
+    static ConnectPopup* create() {
+        auto ret = new ConnectPopup();
+        if (ret->init()) { ret->autorelease(); return ret; }
+        delete ret;
+        return nullptr;
+    }
+};
+
 class $modify(ConnectMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
+        // a small button to open the Connect popup
+        auto icon = CCLabelBMFont::create("AI", "bigFont.fnt");
+        icon->setScale(0.55f);
+        auto spr = CircleButtonSprite::create(icon, CircleBaseColor::Blue, CircleBaseSize::Small);
+        auto btn = CCMenuItemExt::createSpriteExtra(spr, [](auto) {
+            if (auto p = ConnectPopup::create()) p->show();
+        });
+        btn->setID("connect-button"_spr);
+        if (auto right = this->getChildByID("right-side-menu")) {
+            right->addChild(btn);
+            right->updateLayout();
+        } else {
+            auto menu = CCMenu::create();
+            auto win = CCDirector::sharedDirector()->getWinSize();
+            menu->setPosition({ win.width - 30.f, win.height / 2 });
+            menu->addChild(btn);
+            this->addChild(menu);
+        }
+
         static bool firstTime = true;
         if (firstTime) {
             firstTime = false;
+            RelayPoller::get()->start();
             if (!s_serverError.empty()) {
                 Notification::create(fmt::format("Connect couldn't start: {}", s_serverError), NotificationIcon::Error, 5.f)->show();
             } else if (s_serverStarted) {
                 Notification::create("Connect is ready for Claude", NotificationIcon::Success, 2.f)->show();
             }
+#ifndef GEODE_IS_DESKTOP
+            Notification::create("Connect: tap the AI button for your pair code", NotificationIcon::Info, 3.f)->show();
+#endif
             if (Mod::get()->getSettingValue<bool>("check-updates")) checkForUpdate();
         }
         return true;
