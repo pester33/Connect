@@ -1,9 +1,15 @@
 #include "server.hpp"
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
+// Geode already includes <windows.h> everywhere, which pulls in the old <winsock.h>.
+// That has everything this server needs, so only include winsock2 if nothing's loaded yet.
+#if !defined(_WINSOCKAPI_) && !defined(_WINSOCK2API_)
 #include <winsock2.h>
-#include <ws2tcpip.h>
+#endif
+#include <windows.h>
+#ifndef SO_EXCLUSIVEADDRUSE
+#define SO_EXCLUSIVEADDRUSE ((int)(~SO_REUSEADDR))
+#endif
 using socket_t = SOCKET;
 static void closeSock(socket_t s) { closesocket(s); }
 #else
