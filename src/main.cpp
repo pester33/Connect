@@ -206,15 +206,9 @@ static GJGameLevel* findMyLevel(matjson::Value const& req) {
 }
 
 static void openEditor(GJGameLevel* level) {
-    // the same way GD opens your own levels: the level's page, then Edit
-    auto scene = EditLevelLayer::scene(level);
-    if (auto page = scene->getChildByType<EditLevelLayer>(0)) {
-        page->runAction(CCSequence::create(
-            CCDelayTime::create(0.2f),
-            CallFuncExt::create([page] { page->onEdit(nullptr); }),
-            nullptr
-        ));
-    }
+    // go straight into the editor (pressing Edit on the level page during
+    // the fade did nothing, so the level page stayed open)
+    auto scene = LevelEditorLayer::scene(level, false);
     CCDirector::sharedDirector()->replaceScene(CCTransitionFade::create(0.4f, scene));
 }
 
