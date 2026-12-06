@@ -48,6 +48,16 @@ If you change the port in the mod's settings, add `"env": { "GD_CONNECT_PORT": "
 
 **New code** in the popup makes a fresh code; the old one stops working right away.
 
+## Only a phone? Use the Claude app (online connector)
+The `api/mcp.js` file is an online version of the bridge, so the Claude app on your phone can control GD on your phone.
+
+1. On vercel.com: **Add New → Project**, import **pester33/Connect**, leave the settings as they are, press **Deploy**.
+2. Your connector URL is `https://YOUR-APP.vercel.app/api/mcp?code=YOUR-PAIR-CODE`.
+3. On claude.ai (in a browser, also works on a phone): **Settings → Connectors → Add custom connector**, paste the URL, add it.
+4. In the Claude app, turn the connector on in a chat (**+** → Connectors) and ask Claude to do something in GD.
+
+Keep the URL private: it contains your pair code.
+
 ## Tools Claude gets
 | Tool | What it does |
 |---|---|

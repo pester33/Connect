@@ -7,6 +7,9 @@ on:
       - main
     paths-ignore:
       - "mcp/**"
+      - "api/**"
+      - "vercel.json"
+      - ".vercelignore"
       - "**.md"
 
 jobs:

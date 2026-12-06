@@ -59,8 +59,8 @@ function callLocal(payload, path = "/cmd") {
 // Through Firebase: drop the command under the pair code, wait for GD on the phone to answer
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function callRemote(payload) {
-  const base = `${FIREBASE}/connect/${encodeURIComponent(CODE)}`;
+async function callRemote(payload, code = CODE) {
+  const base = `${FIREBASE}/connect/${encodeURIComponent(code)}`;
   try {
     const sent = await fetch(`${base}/cmd.json`, {
       method: "POST",
@@ -289,6 +289,11 @@ const tools = [
   },
 ];
 
+const instructions =
+  "Controls a running Geometry Dash (with the Connect mod). Call gd_status first to see where the game is. " +
+  "Editor tools need a level open in the editor (gd_my_level_open or gd_my_level_new with open = edit). " +
+  "Level units: one block = 30; the ground top is y = 105 at the start of a level.";
+
 const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
 
 // ---------------------------------------------------------------------------
@@ -311,10 +316,7 @@ async function handle(msg) {
           protocolVersion: params?.protocolVersion || "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
-          instructions:
-            "Controls a running Geometry Dash (with the Connect mod). Call gd_status first to see where the game is. " +
-            "Editor tools need a level open in the editor (gd_my_level_open or gd_my_level_new with open = edit). " +
-            "Level units: one block = 30; the ground top is y = 105 at the start of a level.",
+          instructions,
         },
       });
     }
@@ -340,15 +342,19 @@ async function handle(msg) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, terminal: false });
-rl.on("line", (line) => {
-  if (!line.trim()) return;
-  let msg;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    return send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
-  }
-  if (Array.isArray(msg)) msg.forEach(handle);
-  else handle(msg);
-});
+module.exports = { tools, instructions, callRemote, SERVER_INFO };
+
+if (require.main === module) {
+  const rl = readline.createInterface({ input: process.stdin, terminal: false });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+    }
+    if (Array.isArray(msg)) msg.forEach(handle);
+    else handle(msg);
+  });
+}
