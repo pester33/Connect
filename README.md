@@ -16,7 +16,7 @@ Install [Node.js](https://nodejs.org) (18 or newer). Download
 [`mcp/gd-connect-mcp.js`](https://raw.githubusercontent.com/pester33/Connect/main/mcp/gd-connect-mcp.js)
 and save it somewhere, for example `C:\Users\YOU\gd-connect-mcp.js`.
 
-## 3. Add it to Claude
+## 3. Add it to Claude (or another AI app)
 **Claude Desktop**: Settings → Developer → Edit Config, and add this inside `claude_desktop_config.json`:
 
 ```json
@@ -33,6 +33,29 @@ and save it somewhere, for example `C:\Users\YOU\gd-connect-mcp.js`.
 Then restart Claude Desktop. **Claude Code**: `claude mcp add geometry-dash -- node C:\Users\YOU\gd-connect-mcp.js`
 
 If you change the port in the mod's settings, add `"env": { "GD_CONNECT_PORT": "12345" }` next to `"args"`.
+
+### Other AI apps
+Connect is a normal MCP server, so any AI app that supports MCP can use it. Add a server that runs
+`node C:\Users\YOU\gd-connect-mcp.js` (same as above):
+
+| App | Where |
+|---|---|
+| Cursor | `~/.cursor/mcp.json` (same `mcpServers` block as above) |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` (same `mcpServers` block) |
+| Gemini CLI | `~/.gemini/settings.json` (same `mcpServers` block) |
+| LM Studio | Program → Install → Edit `mcp.json` (same `mcpServers` block) |
+| VS Code (Copilot) | `.vscode/mcp.json`: `{ "servers": { "geometry-dash": { "type": "stdio", "command": "node", "args": ["C:\\Users\\YOU\\gd-connect-mcp.js"] } } }` |
+| Apps with remote MCP (e.g. ChatGPT connectors) | the online connector URL below |
+
+The AI cursor in GD's editor shows the app's name (Claude, Cursor, Gemini...). To pick your own, add
+`"env": { "GD_CONNECT_AI_NAME": "Your name" }`. For the online connector, add `&name=Your%20name` to its URL.
+
+## The AI cursor and screen view
+- While the AI works in the editor, an orange cursor with its name moves to whatever it places, edits,
+  selects or deletes, with a short note of what it did. Tap the **AI** button at the top left of the
+  editor to show or hide it.
+- `gd_screenshot` lets the AI see GD's screen (menus, editor, gameplay) as a picture. It only looks:
+  it can't click or type anywhere on your computer.
 
 ## GD on your phone
 1. Install the mod on your phone and tap the blue **AI** button on GD's main menu. It shows your **pair code** (like `K7QM-2XRP-91TD`).

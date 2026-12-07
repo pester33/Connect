@@ -1,5 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/EditorUI.hpp>
 #include <Geode/utils/web.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/utils/random.hpp>
@@ -319,12 +320,16 @@ static std::string screenshotBase64(int maxWidth, bool hideUI, int& outW, int& o
     auto ui = ed ? static_cast<CCNode*>(ed->m_editorUI) : nullptr;
     bool uiWasVisible = ui && ui->isVisible();
     if (hideUI && ui) ui->setVisible(false);
+    CCNode* cursor = ed && ed->m_objectLayer ? ed->m_objectLayer->getChildByID("ai-cursor"_spr) : nullptr;
+    bool cursorWasVisible = cursor && cursor->isVisible();
+    if (cursor) cursor->setVisible(false);
 
     rt->beginWithClear(0, 0, 0, 1);
     scene->visit();
     rt->end();
 
     if (ui) ui->setVisible(uiWasVisible);
+    if (cursor) cursor->setVisible(cursorWasVisible);
 
     auto image = rt->newCCImage(true);
     if (!image) return "";
@@ -436,8 +441,115 @@ static OnlineFetcher* fetcher() {
 // The commands Claude can send
 // ---------------------------------------------------------------------------
 
+
+// ---------------------------------------------------------------------------
+// The AI cursor: shows in the editor where the AI is working (toggle with the AI button)
+// ---------------------------------------------------------------------------
+
+static std::string s_aiName = "AI";
+
+static bool aiCursorEnabled() {
+    return Mod::get()->getSavedValue<bool>("show-ai-cursor", true);
+}
+
+class AICursor : public CCNode {
+public:
+    CCLabelBMFont* m_name = nullptr;
+    CCLabelBMFont* m_action = nullptr;
+    float m_idle = 0.f;
+
+    static AICursor* create() {
+        auto ret = new AICursor();
+        if (ret->init()) { ret->autorelease(); return ret; }
+        delete ret;
+        return nullptr;
+    }
+
+    bool init() override {
+        if (!CCNode::init()) return false;
+        auto draw = CCDrawNode::create();
+        CCPoint arrow[] = { { 0, 0 }, { 0, -26 }, { 19, -19 } };
+        draw->drawPolygon(arrow, 3, { 0.85f, 0.47f, 0.34f, 1.f }, 1.5f, { 1.f, 1.f, 1.f, 1.f });
+        this->addChild(draw);
+
+        m_name = CCLabelBMFont::create(s_aiName.c_str(), "bigFont.fnt");
+        m_name->setAnchorPoint({ 0.f, 1.f });
+        m_name->setScale(0.42f);
+        m_name->setPosition({ 16.f, -24.f });
+        m_name->setColor({ 255, 190, 160 });
+        this->addChild(m_name);
+
+        m_action = CCLabelBMFont::create("", "chatFont.fnt");
+        m_action->setAnchorPoint({ 0.f, 1.f });
+        m_action->setScale(0.55f);
+        m_action->setPosition({ 16.f, -38.f });
+        this->addChild(m_action);
+
+        this->setZOrder(9999);
+        this->setID("ai-cursor"_spr);
+        this->schedule(schedule_selector(AICursor::tick));
+        return true;
+    }
+
+    void tick(float dt) {
+        // same size on screen at any zoom
+        if (auto parent = this->getParent()) {
+            float s = parent->getScale();
+            if (s > 0.01f) this->setScale(1.f / s);
+        }
+        m_idle += dt;
+        if (m_idle > 6.f) m_action->setString("");
+        this->setVisible(aiCursorEnabled());
+    }
+
+    void show(CCPoint nodePos, std::string const& action) {
+        m_name->setString(s_aiName.c_str());
+        m_action->setString(action.c_str());
+        m_idle = 0.f;
+        this->stopAllActions();
+        this->runAction(CCEaseSineInOut::create(CCMoveTo::create(0.35f, nodePos)));
+    }
+};
+
+static AICursor* aiCursor(LevelEditorLayer* ed, bool create) {
+    if (!ed || !ed->m_objectLayer) return nullptr;
+    auto layer = ed->m_objectLayer;
+    if (auto found = typeinfo_cast<AICursor*>(layer->getChildByID("ai-cursor"_spr))) return found;
+    if (!create) return nullptr;
+    auto c = AICursor::create();
+    // start where the player is looking
+    auto win = CCDirector::sharedDirector()->getWinSize();
+    c->setPosition(layer->convertToNodeSpace({ win.width / 2, win.height / 2 }));
+    layer->addChild(c);
+    return c;
+}
+
+// point the cursor at a spot in the editor (editor node coordinates)
+static void aiPoint(LevelEditorLayer* ed, CCPoint nodePos, std::string const& action) {
+    if (auto c = aiCursor(ed, true)) c->show(nodePos, action);
+}
+
+// point at the middle of some objects
+static void aiPointAt(LevelEditorLayer* ed, CCArray* objects, std::string const& action) {
+    if (!objects || objects->count() == 0) return;
+    float minX = 1e9f, maxX = -1e9f, maxY = -1e9f;
+    for (auto obj : CCArrayExt<GameObject*>(objects)) {
+        auto p = obj->getPosition();
+        minX = std::min(minX, p.x); maxX = std::max(maxX, p.x); maxY = std::max(maxY, p.y);
+    }
+    aiPoint(ed, { (minX + maxX) / 2, maxY }, action);
+}
+
+static std::string plural(int n, char const* word) {
+    return fmt::format("{} {}{}", n, word, n == 1 ? "" : "s");
+}
+
 static void dispatch(matjson::Value const& req, Reply reply) {
     auto cmd = str(req, "cmd");
+    if (has(req, "_ai")) {
+        auto name = str(req, "_ai");
+        if (!name.empty()) s_aiName = name.substr(0, 24);
+    }
 
     if (cmd == "status") {
         auto out = matjson::makeObject({ { "screen", screenName() }, { "gd_version", GEODE_COMP_GD_VERSION } });
@@ -642,6 +754,7 @@ static void dispatch(matjson::Value const& req, Reply reply) {
             }
             if (all.empty()) return reply(fail("Nothing to add: give \"objects\" or \"raw\""));
             auto created = ed->createObjectsFromString(all, false, true);
+            if (created) aiPointAt(ed, created, "placed " + plural(created->count(), "object"));
             return reply(ok(matjson::makeObject({ { "added", matjson::Value(uidsOf(created)) } })));
         }
 
@@ -658,6 +771,11 @@ static void dispatch(matjson::Value const& req, Reply reply) {
             } else {
                 return reply(fail("Give \"uids\" (from editor_get_objects) or \"all\": true"));
             }
+            if (!doomed.empty() && !flag(req, "all")) {
+                auto arr = CCArray::create();
+                for (auto o : doomed) arr->addObject(o);
+                aiPointAt(ed, arr, "deleted " + plural(doomed.size(), "object"));
+            }
             removeObjects(ed, doomed, !flag(req, "all"));
             return reply(ok(matjson::makeObject({ { "deleted", static_cast<int>(doomed.size()) } })));
         }
@@ -667,6 +785,7 @@ static void dispatch(matjson::Value const& req, Reply reply) {
             auto changes = req["set"];
             auto map = objectsByUid(ed);
             std::vector<matjson::Value> results;
+            auto touched = CCArray::create();
             for (auto& u : req["uids"]) {
                 int uid = static_cast<int>(u.asDouble().unwrapOr(-1));
                 auto it = map.find(uid);
@@ -676,8 +795,10 @@ static void dispatch(matjson::Value const& req, Reply reply) {
                 removeObjects(ed, { it->second }, true);
                 auto created = ed->createObjectsFromString(joinProps(props), false, true);
                 auto ids = uidsOf(created);
+                if (created) touched->addObjectsFromArray(created);
                 results.push_back(matjson::makeObject({ { "old_uid", uid }, { "new_uid", ids.empty() ? matjson::Value() : ids[0] } }));
             }
+            aiPointAt(ed, touched, "edited " + plural(results.size(), "object"));
             return reply(ok(matjson::makeObject({ { "edited", matjson::Value(results) } })));
         }
 
@@ -698,7 +819,10 @@ static void dispatch(matjson::Value const& req, Reply reply) {
                         if (it != map.end()) arr->addObject(it->second);
                     }
                 }
-                if (arr->count()) ui->selectObjects(arr, true);
+                if (arr->count()) {
+                    ui->selectObjects(arr, true);
+                    aiPointAt(ed, arr, "selected " + plural(arr->count(), "object"));
+                }
                 ui->updateButtons();
             }
             std::vector<matjson::Value> list;
@@ -796,6 +920,7 @@ static void dispatch(matjson::Value const& req, Reply reply) {
             };
             layer->setScale(zoom);
             layer->setPosition(mid - target * zoom);
+            aiPoint(ed, target, "looking here");
             return reply(ok());
         }
 
@@ -823,6 +948,7 @@ static void dispatch(matjson::Value const& req, Reply reply) {
                 removeObjects(ed, all, false);
             }
             auto created = ed->createObjectsFromString(objectsPart(raw), false, true);
+            if (created) aiPointAt(ed, created, "loaded " + plural(created->count(), "object"));
             return reply(ok(matjson::makeObject({ { "added", created ? static_cast<int>(created->count()) : 0 } })));
         }
     }
@@ -1147,6 +1273,43 @@ public:
         if (ret->init()) { ret->autorelease(); return ret; }
         delete ret;
         return nullptr;
+    }
+};
+
+
+// ---------------------------------------------------------------------------
+// AI button in the editor: show / hide the AI cursor
+// ---------------------------------------------------------------------------
+
+class $modify(ConnectEditorUI, EditorUI) {
+    bool init(LevelEditorLayer* layer) {
+        if (!EditorUI::init(layer)) return false;
+        auto spr = ButtonSprite::create("AI", "bigFont.fnt", aiCursorEnabled() ? "GJ_button_02.png" : "GJ_button_04.png", 0.6f);
+        spr->setScale(0.6f);
+        auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(ConnectEditorUI::onAICursor));
+        btn->setID("ai-cursor-button"_spr);
+        if (auto menu = this->getChildByID("undo-menu")) {
+            menu->addChild(btn);
+            menu->updateLayout();
+        } else {
+            auto menu2 = CCMenu::create();
+            menu2->setID("ai-cursor-menu"_spr);
+            auto win = CCDirector::sharedDirector()->getWinSize();
+            menu2->setPosition({ 30.f, win.height - 80.f });
+            menu2->addChild(btn);
+            this->addChild(menu2);
+        }
+        return true;
+    }
+
+    void onAICursor(CCObject* sender) {
+        bool on = !aiCursorEnabled();
+        Mod::get()->setSavedValue("show-ai-cursor", on);
+        if (auto btn = typeinfo_cast<CCMenuItemSpriteExtra*>(sender)) {
+            if (auto spr = typeinfo_cast<ButtonSprite*>(btn->getNormalImage())) spr->updateBGImage(on ? "GJ_button_02.png" : "GJ_button_04.png");
+        }
+        if (on) aiCursor(m_editorLayer, true);
+        Notification::create(on ? fmt::format("{} cursor on", s_aiName) : fmt::format("{} cursor off", s_aiName), NotificationIcon::Info)->show();
     }
 };
 

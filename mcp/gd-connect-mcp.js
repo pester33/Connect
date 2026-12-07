@@ -10,7 +10,23 @@ const PORT = Number(process.env.GD_CONNECT_PORT || 47390);
 // Pair code from the Connect popup in GD (the AI button on the main menu): lets Claude reach GD on your phone
 const CODE = (process.env.GD_CONNECT_CODE || "").trim().toUpperCase();
 const FIREBASE = (process.env.GD_CONNECT_FIREBASE || "https://playground-z-1daf9-default-rtdb.firebaseio.com").replace(/\/+$/, "");
-const SERVER_INFO = { name: "geometry-dash-connect", version: "1.2.0" };
+const SERVER_INFO = { name: "geometry-dash-connect", version: "1.3.0" };
+
+// The name shown on the AI cursor in GD's editor. Taken from the AI app that connects
+// (Claude, Cursor, ChatGPT, Gemini, Copilot...), or set GD_CONNECT_AI_NAME to choose your own.
+let AI_NAME = (process.env.GD_CONNECT_AI_NAME || "").trim();
+
+function friendlyAIName(client) {
+  const n = String(client || "").toLowerCase();
+  const known = [
+    [/claude/, "Claude"], [/cursor/, "Cursor"], [/chatgpt|openai/, "ChatGPT"], [/gemini/, "Gemini"],
+    [/copilot|visual studio code|vscode/, "Copilot"], [/windsurf|codeium/, "Windsurf"], [/lm ?studio/, "LM Studio"],
+    [/cline/, "Cline"], [/zed/, "Zed"], [/goose/, "Goose"], [/continue/, "Continue"], [/ollama/, "Ollama"],
+  ];
+  for (const [re, name] of known) if (re.test(n)) return name;
+  if (!n) return "AI";
+  return String(client).replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 24);
+}
 
 // ---------------------------------------------------------------------------
 // Talking to the mod
@@ -98,6 +114,7 @@ async function callRemote(payload, code = CODE) {
 
 // GD on this PC first; if it isn't open there, GD on the phone (when a pair code is set)
 async function callGD(payload) {
+  payload = { _ai: AI_NAME || "AI", ...payload };
   const local = await callLocal(payload);
   if (!local.notRunning) return local;
   if (CODE.length >= 12) return callRemote(payload);
@@ -552,7 +569,7 @@ const tools = [
   },
   {
     name: "gd_screenshot",
-    description: "See GD's screen as a picture. Use it after every building or decoration change to check how it really looks. In the editor, move the view first with gd_editor_camera.",
+    description: "See GD's screen as a picture, on any screen (menus, editor, while playing). Only looks: it doesn't control the computer. Use it after every building or decoration change to check how it really looks. In the editor, move the view first with gd_editor_camera.",
     inputSchema: {
       type: "object",
       properties: {
@@ -854,7 +871,7 @@ const tools = [
 ];
 
 const instructions =
-  "Controls a running Geometry Dash (with the Connect mod). Call gd_status first to see where the game is, and gd_reference " +
+  "Controls a running Geometry Dash (with the Connect mod). Your moves show in GD's editor as an AI cursor with your name. Call gd_status first to see where the game is, and gd_reference " +
   "before building or decorating. Editor tools need a level open in the editor (gd_my_level_open or gd_my_level_new with open = edit). " +
   "Level units: one block = 30; the ground top is y = 0, the first block row is centered at y = 15. " +
   "Only add to a player's level unless they ask you to remove things, keep new animated deco in free groups (gd_editor_groups), " +
@@ -897,6 +914,7 @@ async function handle(msg) {
   const isRequest = id !== undefined && id !== null;
   try {
     if (method === "initialize") {
+      if (!process.env.GD_CONNECT_AI_NAME) AI_NAME = friendlyAIName(params?.clientInfo?.name);
       return send({
         jsonrpc: "2.0",
         id,
@@ -921,7 +939,7 @@ async function handle(msg) {
   }
 }
 
-module.exports = { tools, toolList, runTool, instructions, callRemote, SERVER_INFO, triggerString, DECO_STYLES };
+module.exports = { friendlyAIName, tools, toolList, runTool, instructions, callRemote, SERVER_INFO, triggerString, DECO_STYLES };
 
 if (require.main === module) {
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
