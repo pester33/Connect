@@ -56,6 +56,8 @@ jobs:
     permissions:
       contents: write
     needs: ['build']
+    # iOS is optional: still publish when only it failed or never got a machine
+    if: ${{ always() && needs.build.result != 'skipped' }}
 
     steps:
       - uses: geode-sdk/build-geode-mod/combine@main
