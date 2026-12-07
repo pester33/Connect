@@ -2,7 +2,7 @@
 // Lets the Claude app (phone, web, desktop) reach GD on your phone through Firebase.
 // Add it in Claude as a custom connector:  https://YOUR-APP.vercel.app/api/mcp?code=YOUR-PAIR-CODE
 
-const { tools, instructions, callRemote, SERVER_INFO } = require("../mcp/gd-connect-mcp.js");
+const { tools, toolList, runTool, instructions, callRemote, SERVER_INFO } = require("../mcp/gd-connect-mcp.js");
 
 const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
 
@@ -37,16 +37,15 @@ async function handle(msg, code) {
   }
   if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
   if (method === "tools/list") {
-    return { jsonrpc: "2.0", id, result: { tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) } };
+    return { jsonrpc: "2.0", id, result: { tools: toolList() } };
   }
   if (method === "tools/call") {
     const tool = byName[params?.name];
     if (!tool) return { jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool ${params?.name}` } };
-    const answer = code.length >= 12
-      ? await callRemote({ cmd: tool.cmd, ...(params.arguments || {}) }, code)
-      : { ok: false, error: "This connector's URL has no pair code. Add ?code=YOUR-CODE (from the AI button in GD) to the connector URL." };
-    const text = answer.ok ? JSON.stringify(answer.data ?? "done", null, 1) : `Error: ${answer.error}`;
-    return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: !answer.ok } };
+    if (code.length < 12) {
+      return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Error: This connector's URL has no pair code. Add ?code=YOUR-CODE (from the AI button in GD) to the connector URL." }], isError: true } };
+    }
+    return { jsonrpc: "2.0", id, result: await runTool(params.name, params.arguments, (p) => callRemote(p, code)) };
   }
   return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Geometry Dash Connect: MCP bridge
 // Claude starts this file; it passes Claude's tool calls to the Connect mod running inside GD
-// (a local server on 127.0.0.1). No packages needed, just Node.js 18 or newer.
+// (a local server on 127.0.0.1, or GD on your phone through Firebase). No packages needed, just Node.js 18+.
 
 const http = require("http");
 const readline = require("readline");
@@ -10,7 +10,7 @@ const PORT = Number(process.env.GD_CONNECT_PORT || 47390);
 // Pair code from the Connect popup in GD (the AI button on the main menu): lets Claude reach GD on your phone
 const CODE = (process.env.GD_CONNECT_CODE || "").trim().toUpperCase();
 const FIREBASE = (process.env.GD_CONNECT_FIREBASE || "https://playground-z-1daf9-default-rtdb.firebaseio.com").replace(/\/+$/, "");
-const SERVER_INFO = { name: "geometry-dash-connect", version: "1.1.0" };
+const SERVER_INFO = { name: "geometry-dash-connect", version: "1.2.0" };
 
 // ---------------------------------------------------------------------------
 // Talking to the mod
@@ -108,14 +108,413 @@ async function callGD(payload) {
 }
 
 // ---------------------------------------------------------------------------
+// Knowledge: what Claude needs to build and decorate well
+// ---------------------------------------------------------------------------
+
+const OBJECT_TYPES = {
+  0: "solid", 2: "hazard", 3: "gravity portal (up)", 4: "gravity portal (down)", 5: "ship portal", 6: "cube portal",
+  7: "decoration", 8: "yellow pad", 9: "pink pad", 10: "gravity pad", 11: "yellow orb", 12: "pink orb", 13: "gravity orb",
+  14: "mirror portal", 15: "mirror portal (normal)", 16: "ball portal", 17: "normal size portal", 18: "mini portal",
+  19: "ufo portal", 20: "trigger / modifier", 21: "breakable", 22: "secret coin", 23: "dual portal", 24: "solo portal",
+  25: "slope", 26: "wave portal", 27: "robot portal", 28: "teleport portal", 29: "green orb", 30: "collectible",
+  31: "user coin", 32: "drop orb", 33: "spider portal", 34: "red pad", 35: "red orb", 36: "custom orb", 37: "dash orb",
+  38: "gravity dash orb", 39: "collision block", 40: "special", 41: "swing portal", 42: "gravity toggle portal",
+  43: "spider orb", 44: "spider pad", 45: "enter effect", 46: "teleport orb", 47: "animated hazard",
+};
+
+const EASING = {
+  none: 0, ease_in_out: 1, ease_in: 2, ease_out: 3, elastic_in_out: 4, elastic_in: 5, elastic_out: 6,
+  bounce_in_out: 7, bounce_in: 8, bounce_out: 9, exponential_in_out: 10, exponential_in: 11, exponential_out: 12,
+  sine_in_out: 13, sine_in: 14, sine_out: 15, back_in_out: 16, back_in: 17, back_out: 18,
+};
+
+const REFERENCE = `# Geometry Dash editor reference (Connect)
+
+## Coordinates (level units, what every tool uses)
+- 1 grid block = 30 units. Blocks sit at x = 15 + 30*n.
+- Ground top is y = 0. First block row is centered at y = 15, the next at 45, 75...
+- Normal speed (1x) moves the player about 311.6 units per second; triggers fire when the player passes their x.
+- Ceiling of a normal ship/wave section is ~10 blocks up (y ~ 300).
+
+## Object save keys (raw strings look like "1,1,2,15,3,15,57,5.6")
+1 id | 2 x | 3 y | 4 flip x | 5 flip y | 6 rotation (degrees, clockwise) | 21 main color channel | 22 detail color channel
+24 z layer | 25 z order | 32 scale | 128 scale x | 129 scale y | 35 opacity | 57 groups ("5.6.7", max 10)
+20 editor layer | 61 editor layer 2 | 64 don't fade | 67 don't enter | 96 no glow | 103 high detail | 121 no touch
+31 text (base64, object 914) | 34 group parent
+
+## Trigger keys
+Common: 51 target (group, or color channel) | 10 duration | 30 easing | 85 easing rate | 11 touch triggered |
+62 spawn triggered | 87 multi trigger | 57 the trigger's own groups (for spawn triggers)
+- Move 901: 28 move x, 29 move y (units), 58/59 lock to player x/y, 100 use target + 71 target group + 101 axes
+- Rotate 1346: 68 degrees, 69 times 360, 71 center group (one object), 70 lock object rotation
+- Alpha 1007: 35 opacity (0-1)
+- Pulse 1006: 52 target type (0 color channel, 1 group), 7/8/9 rgb, 45 fade in, 46 hold, 47 fade out,
+  48 use HSV, 86 exclusive, 65 main only, 66 detail only
+- Color 899: 23 target channel, 7/8/9 rgb, 17 blending, 35 opacity, 10 duration
+- Spawn 1268: 63 delay | Toggle 1049: 56 activate (1 on, 0 off) | Stop 1616 | Follow 1347: 71 follow group, 72/73 x/y mod
+- Shake 1520: 75 strength, 84 interval | Animate 1585: 76 animation id | Follow player Y 1814: 90 speed, 91 delay, 92 offset
+Easing: ${Object.entries(EASING).map(([k, v]) => `${v} ${k}`).join(", ")}
+
+## Color channels
+1-999 your own | 1000 BG | 1001 Ground | 1002 Line | 1003 3DL | 1004 Obj | 1005 P1 | 1006 P2 | 1007 Light BG |
+1009 Ground 2 | 1010 Black | 1011 White | 1012 Lighter | 1013 MG | 1014 MG2
+Tip: glow and light objects look best on their own channel with blending on (gd_editor_set_color blending: true).
+
+## Objects checked on screen (more: gd_object_catalog, e.g. search "glow", "spike", "d_")
+- 1 block | 8 spike | 35 yellow pad | 36 yellow orb | 12 cube portal | 13 ship portal | 914 text
+- Glow: 1011 full glow block (bright at the bottom, fades up) | 503 thin glow strip | 1012 corner glow |
+  504, 505 corner glows | 1269-1273 glow slopes / small glow triangles
+- Light: 1886, 1888 big soft glow circles | 1887 small glow dot (stars, particles, windows)
+- Lines (no hitbox): 506, 507, 508 outline lines (507 straight, along the top of its cell) | 502 dot grid
+Rotate a glow to point it: rotation 90 = bright side on the left, -90 = right, flip_y = bright side on top.
+
+## Decorating well (the "tuff" look)
+- Pick one dark background and 1-2 accent colors per section; change them with color triggers at drops.
+- Light the gameplay: glow on every exposed edge of solid blocks (gd_deco style edge_glow), outlines (outline).
+- Build depth in layers: far background (big soft glows, skyline, z -9..-6), middle (structures, beams, z -5..-1),
+  gameplay (z 0), foreground highlights (z 1+). Keep the area right around the player readable.
+- Make it move: rotating rings, swaying beams, floating particles, pulses on the beat. Find the beat from existing
+  pulse triggers (their x spacing) and keep new triggers on the same grid.
+- Give every animated piece its own free group (gd_editor_groups) so it never clashes with the level's groups.
+- Always check with gd_screenshot after a change, and fix what looks off.
+`;
+
+// ---------------------------------------------------------------------------
+// Helpers for the composite tools
+// ---------------------------------------------------------------------------
+
+const r1 = (n) => Math.round(n * 10) / 10;
+const fmt = (n) => (Number.isInteger(n) ? String(n) : String(r1(n)));
+
+function obj(id, x, y, extra = {}) {
+  let s = `1,${id},2,${fmt(x)},3,${fmt(y)}`;
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined || v === null || v === false) continue;
+    s += `,${k},${v === true ? 1 : Array.isArray(v) ? v.join(".") : typeof v === "number" ? fmt(v) : v}`;
+  }
+  return s;
+}
+
+async function must(call, payload) {
+  const a = await call(payload);
+  if (!a.ok) throw new Error(a.error || "GD said no");
+  return a.data;
+}
+
+async function addRaw(call, list) {
+  const uids = [];
+  for (let i = 0; i < list.length; i += 2500) {
+    const d = await must(call, { cmd: "editor_add_objects", raw: list.slice(i, i + 2500).join(";") });
+    uids.push(...(d.added || []));
+  }
+  return uids;
+}
+
+async function freeGroups(call, n, from = 1) {
+  if (n <= 0) return [];
+  const d = await must(call, { cmd: "editor_groups", free: n, free_from: from });
+  return d.free;
+}
+
+async function setColor(call, channel, args) {
+  if (!args.rgb) return;
+  const [r, g, b] = args.rgb;
+  await must(call, { cmd: "editor_set_color", channel, r, g, b, blending: args.blending ?? true, opacity: args.opacity ?? 1 });
+}
+
+// Solid grid-aligned blocks in an area, as a set of "col,row" cells
+async function solidCells(call, area) {
+  const d = await must(call, { cmd: "editor_get_objects", ...area, limit: 5000 });
+  const ids = [...new Set(d.objects.map((o) => o.id))];
+  const types = {};
+  if (ids.length) {
+    const cat = await must(call, { cmd: "object_catalog", ids, details: true, limit: 600 });
+    for (const o of cat.objects) types[o.id] = o;
+  }
+  const cells = new Set();
+  for (const o of d.objects) {
+    const t = types[o.id];
+    if (!t || t.type !== 0) continue; // solid only
+    if (Math.abs(t.w - 30) > 1 || Math.abs(t.h - 30) > 1) continue;
+    if (Math.abs(Math.abs(o.scale_x) - 1) > 0.01 || Math.abs(Math.abs(o.scale_y) - 1) > 0.01) continue;
+    if (Math.round(o.rotation) % 90 !== 0) continue;
+    const c = Math.round((o.x - 15) / 30);
+    const r = Math.round((o.y - 15) / 30);
+    if (Math.abs(15 + 30 * c - o.x) > 3 || Math.abs(15 + 30 * r - o.y) > 3) continue;
+    cells.add(`${c},${r}`);
+  }
+  return cells;
+}
+
+const cellXY = (c, r) => [15 + 30 * c, 15 + 30 * r];
+
+// seeded random so a layout can be repeated
+function rng(seed = 1) {
+  let s = seed >>> 0 || 1;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+}
+
+// ---------------------------------------------------------------------------
+// Deco layouts
+// ---------------------------------------------------------------------------
+
+const DECO_STYLES = {
+  async edge_glow(call, a) {
+    const cells = await solidCells(call, { x_min: a.x_min, x_max: a.x_max, y_min: a.y_min ?? -100, y_max: a.y_max ?? 3000 });
+    const ch = a.color_channel ?? 950;
+    await setColor(call, ch, a);
+    const out = [];
+    const z = a.z_order ?? -1;
+    const has = (c, r) => cells.has(`${c},${r}`);
+    for (const key of cells) {
+      const [c, r] = key.split(",").map(Number);
+      const extra = { 21: ch, 25: z, 32: a.scale };
+      if (!has(c, r + 1)) out.push(obj(1011, ...cellXY(c, r + 1), extra));
+      if (r > 0 && !has(c, r - 1)) out.push(obj(1011, ...cellXY(c, r - 1), { ...extra, 5: 1 }));
+      if (a.sides !== false) {
+        if (!has(c + 1, r)) out.push(obj(1011, ...cellXY(c + 1, r), { ...extra, 6: 90 }));
+        if (!has(c - 1, r)) out.push(obj(1011, ...cellXY(c - 1, r), { ...extra, 6: -90 }));
+      }
+    }
+    const uids = await addRaw(call, out);
+    return { style: "edge_glow", solid_blocks: cells.size, added: uids.length, color_channel: ch };
+  },
+
+  async outline(call, a) {
+    const cells = await solidCells(call, { x_min: a.x_min, x_max: a.x_max, y_min: a.y_min ?? -100, y_max: a.y_max ?? 3000 });
+    const ch = a.color_channel ?? 951;
+    await setColor(call, ch, a);
+    const id = a.object_id ?? 507;
+    const out = [];
+    const has = (c, r) => cells.has(`${c},${r}`);
+    for (const key of cells) {
+      const [c, r] = key.split(",").map(Number);
+      const [x, y] = cellXY(c, r);
+      const extra = { 21: ch, 25: a.z_order ?? 2 };
+      if (!has(c, r + 1)) out.push(obj(id, x, y, extra));
+      if (r > 0 && !has(c, r - 1)) out.push(obj(id, x, y, { ...extra, 6: 180 }));
+      if (!has(c + 1, r)) out.push(obj(id, x, y, { ...extra, 6: 90 }));
+      if (!has(c - 1, r)) out.push(obj(id, x, y, { ...extra, 6: -90 }));
+    }
+    const uids = await addRaw(call, out);
+    return { style: "outline", solid_blocks: cells.size, added: uids.length, color_channel: ch };
+  },
+
+  async ground_glow(call, a) {
+    const cells = await solidCells(call, { x_min: a.x_min, x_max: a.x_max, y_min: -100, y_max: 40 });
+    const ch = a.color_channel ?? 952;
+    await setColor(call, ch, a);
+    const out = [];
+    for (let c = Math.ceil((a.x_min - 15) / 30); 15 + 30 * c <= a.x_max; c++) {
+      if (cells.has(`${c},0`)) continue;
+      out.push(obj(a.thin ? 503 : 1011, 15 + 30 * c, 15, { 21: ch, 25: a.z_order ?? -1 }));
+    }
+    const uids = await addRaw(call, out);
+    return { style: "ground_glow", added: uids.length, color_channel: ch };
+  },
+
+  async particles(call, a) {
+    const rand = rng(a.seed ?? 7);
+    const ch = a.color_channel ?? 953;
+    await setColor(call, ch, a);
+    const n = Math.min(a.count ?? 80, 2000);
+    const [g] = a.float ? await freeGroups(call, 1, a.group_from ?? 900) : [];
+    const out = [];
+    const y0 = a.y_min ?? 120, y1 = a.y_max ?? 420;
+    for (let i = 0; i < n; i++) {
+      const x = a.x_min + rand() * (a.x_max - a.x_min);
+      const y = y0 + rand() * (y1 - y0);
+      out.push(obj(1887, x, y, { 21: ch, 32: r1(0.3 + rand() * 0.7), 25: a.z_order ?? -8, 57: g }));
+    }
+    if (g) {
+      // drift up slowly the whole time
+      out.push(obj(901, Math.max(15, a.x_min - 300), 900, { 51: g, 28: 0, 29: a.float_distance ?? 240, 10: a.float_seconds ?? 20, 30: EASING.sine_in_out }));
+    }
+    const uids = await addRaw(call, out);
+    return { style: "particles", added: uids.length, color_channel: ch, group: g ?? null };
+  },
+
+  async rings(call, a) {
+    const ch = a.color_channel ?? 954;
+    await setColor(call, ch, a);
+    const count = a.count ?? Math.max(1, Math.round((a.x_max - a.x_min) / 800));
+    const centers = a.centers ?? Array.from({ length: count }, (_, i) => [
+      a.x_min + (i + 0.5) * ((a.x_max - a.x_min) / count),
+      (a.y ?? 330) + (i % 2 ? 50 : -10),
+    ]);
+    const groups = await freeGroups(call, centers.length * 3 + 1, a.group_from ?? 900);
+    const all = groups[groups.length - 1];
+    const radius = a.radius ?? 75;
+    const speed = a.degrees_per_second ?? 120;
+    const tx = Math.max(15, a.x_min - 600);
+    const out = [];
+    centers.forEach(([cx, cy], i) => {
+      const [go, gi, gc] = groups.slice(i * 3, i * 3 + 3);
+      for (let k = 0; k < 12; k++) {
+        const t = (2 * Math.PI * k) / 12;
+        out.push(obj(1887, cx + radius * Math.cos(t), cy + radius * Math.sin(t), { 21: ch, 32: 0.7, 25: -5, 57: [go, all] }));
+      }
+      for (let k = 0; k < 8; k++) {
+        const t = (2 * Math.PI * k) / 8 + 0.2;
+        out.push(obj(1887, cx + radius * 0.53 * Math.cos(t), cy + radius * 0.53 * Math.sin(t), { 21: ch, 32: 0.45, 25: -5, 57: [gi, all] }));
+      }
+      out.push(obj(1888, cx, cy, { 21: ch, 32: 2.4, 25: -6, 57: [gc, all] }));
+      const d = i % 2 ? -1 : 1;
+      const secs = 120;
+      out.push(obj(1346, tx, 900 + i * 30, { 51: go, 71: gc, 68: speed * secs * d, 10: secs }));
+      out.push(obj(1346, tx + 30, 900 + i * 30, { 51: gi, 71: gc, 68: -speed * secs * d, 10: secs }));
+    });
+    const uids = await addRaw(call, out);
+    return { style: "rings", added: uids.length, color_channel: ch, rings: centers.length, all_rings_group: all, groups };
+  },
+
+  async beams(call, a) {
+    const ch = a.color_channel ?? 955;
+    await setColor(call, ch, { opacity: 0.6, ...a });
+    const [ga, gb] = await freeGroups(call, 2, a.group_from ?? 900);
+    const spacing = a.spacing ?? 240;
+    const top = a.y_max ?? 465;
+    const out = [];
+    let i = 0;
+    for (let x = a.x_min; x <= a.x_max; x += spacing, i++) {
+      for (let y = 15; y <= top; y += 30) out.push(obj(503, x, y, { 6: 90, 21: ch, 25: -9, 57: i % 2 ? gb : ga }));
+    }
+    const beat = a.beat ?? 180;
+    const every = beat * (a.beats_per_move ?? 2);
+    const amp = a.distance ?? 45;
+    let k = 0;
+    for (let x = a.beat_start ?? Math.max(15, a.x_min - 300); x <= a.x_max; x += every, k++) {
+      const s = k % 2 ? -1 : 1;
+      out.push(obj(901, x, 800, { 51: ga, 28: amp * s, 29: 0, 10: a.move_seconds ?? 0.6, 30: EASING.ease_in_out }));
+      out.push(obj(901, x, 830, { 51: gb, 28: -amp * s, 29: 0, 10: a.move_seconds ?? 0.6, 30: EASING.ease_in_out }));
+    }
+    const uids = await addRaw(call, out);
+    return { style: "beams", added: uids.length, color_channel: ch, groups: [ga, gb] };
+  },
+
+  async pulse_beat(call, a) {
+    const beat = a.beat ?? 180;
+    const every = beat * (a.beats_per_pulse ?? 1);
+    const [r, g, b] = a.rgb ?? [255, 255, 255];
+    const isGroup = a.target_group != null;
+    const target = isGroup ? a.target_group : a.target_channel;
+    if (target == null) throw new Error("Give target_group or target_channel");
+    const out = [];
+    for (let x = a.beat_start ?? a.x_min; x <= a.x_max; x += every) {
+      out.push(obj(1006, x, 860, { 51: target, 52: isGroup ? 1 : 0, 7: r, 8: g, 9: b, 45: a.fade_in ?? 0, 46: a.hold ?? 0, 47: a.fade_out ?? 0.35 }));
+    }
+    const uids = await addRaw(call, out);
+    return { style: "pulse_beat", added: uids.length };
+  },
+
+  async skyline(call, a) {
+    const rand = rng(a.seed ?? 5);
+    const ch = a.color_channel ?? 956;
+    const win = a.window_channel ?? ch;
+    await setColor(call, ch, a);
+    const out = [];
+    let x = a.x_min;
+    while (x < a.x_max) {
+      const w = 2 + Math.floor(rand() * 3);
+      const h = (a.min_height ?? 4) + Math.floor(rand() * ((a.max_height ?? 9) - (a.min_height ?? 4) + 1));
+      for (let c = 0; c < w; c++) {
+        out.push(obj(507, x + 15 + 30 * c, 30 * h - 15, { 21: ch, 25: -6 }));
+        out.push(obj(1011, x + 15 + 30 * c, 30 * h + 15, { 21: ch, 25: -7 }));
+      }
+      for (let r = 0; r < h; r++) {
+        const cy = 15 + 30 * r;
+        out.push(obj(507, x, cy, { 21: ch, 25: -6, 6: 90 }));
+        out.push(obj(507, x + 30 * w, cy, { 21: ch, 25: -6, 6: 90 }));
+        if (r % 2) for (let c = 0; c < w; c++) if (rand() < 0.45) out.push(obj(1887, x + 15 + 30 * c, cy, { 21: win, 32: 0.35, 25: -6 }));
+      }
+      x += 30 * w + [30, 60, 90][Math.floor(rand() * 3)];
+    }
+    const uids = await addRaw(call, out);
+    return { style: "skyline", added: uids.length, color_channel: ch };
+  },
+
+  async big_glows(call, a) {
+    const rand = rng(a.seed ?? 3);
+    const ch = a.color_channel ?? 957;
+    await setColor(call, ch, { opacity: 0.6, ...a });
+    const out = [];
+    const n = a.count ?? Math.max(1, Math.round((a.x_max - a.x_min) / 220));
+    for (let i = 0; i < n; i++) {
+      const x = a.x_min + rand() * (a.x_max - a.x_min);
+      const y = (a.y_min ?? 150) + rand() * ((a.y_max ?? 420) - (a.y_min ?? 150));
+      out.push(obj(1888, x, y, { 21: ch, 32: r1(1.8 + rand() * 2.4), 25: -9 }));
+    }
+    const uids = await addRaw(call, out);
+    return { style: "big_glows", added: uids.length, color_channel: ch };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Triggers made easy
+// ---------------------------------------------------------------------------
+
+const TRIGGER_IDS = { move: 901, rotate: 1346, alpha: 1007, pulse: 1006, color: 899, spawn: 1268, toggle: 1049, stop: 1616, follow: 1347, shake: 1520, animate: 1585, follow_player_y: 1814 };
+
+function triggerString(t, i) {
+  const id = TRIGGER_IDS[t.type];
+  if (!id) throw new Error(`Unknown trigger type "${t.type}"`);
+  const e = {};
+  const easing = typeof t.easing === "string" ? EASING[t.easing] : t.easing;
+  if (t.target_group != null) e[51] = t.target_group;
+  if (t.duration != null) e[10] = t.duration;
+  if (easing != null) e[30] = easing;
+  switch (t.type) {
+    case "move":
+      e[28] = t.move_x ?? 0; e[29] = t.move_y ?? 0;
+      if (t.lock_player_x) e[58] = 1;
+      if (t.lock_player_y) e[59] = 1;
+      if (t.target_pos_group != null) { e[100] = 1; e[71] = t.target_pos_group; }
+      break;
+    case "rotate":
+      e[68] = t.degrees ?? 360; if (t.times360) e[69] = t.times360;
+      if (t.center_group != null) e[71] = t.center_group;
+      if (t.lock_rotation) e[70] = 1;
+      break;
+    case "alpha":
+      e[35] = t.opacity ?? 0; break;
+    case "pulse": {
+      const [r, g, b] = t.rgb ?? [255, 255, 255];
+      if (t.target_group == null && t.target_channel != null) e[51] = t.target_channel;
+      e[52] = t.target_group != null ? 1 : 0;
+      Object.assign(e, { 7: r, 8: g, 9: b, 45: t.fade_in ?? 0, 46: t.hold ?? 0, 47: t.fade_out ?? 0.3 });
+      if (t.exclusive) e[86] = 1;
+      break;
+    }
+    case "color": {
+      const [r, g, b] = t.rgb ?? [255, 255, 255];
+      Object.assign(e, { 23: t.target_channel ?? 1, 7: r, 8: g, 9: b, 10: t.duration ?? 0.5, 35: t.opacity ?? 1 });
+      if (t.blending) e[17] = 1;
+      break;
+    }
+    case "spawn": e[63] = t.delay ?? 0; break;
+    case "toggle": e[56] = t.activate ? 1 : 0; break;
+    case "follow": e[71] = t.follow_group; e[72] = t.x_mod ?? 1; e[73] = t.y_mod ?? 1; break;
+    case "shake": e[75] = t.strength ?? 1; e[84] = t.interval ?? 0.05; break;
+    case "animate": e[76] = t.animation_id ?? 0; break;
+    case "follow_player_y": e[90] = t.speed ?? 1; e[91] = t.delay ?? 0; e[92] = t.offset ?? 0; break;
+  }
+  if (t.touch) e[11] = 1;
+  if (t.spawn_triggered) e[62] = 1;
+  if (t.multi) e[87] = 1;
+  if (t.groups?.length) e[57] = t.groups;
+  if (t.extra) Object.assign(e, t.extra);
+  return obj(id, t.x ?? 15, t.y ?? 600 + 30 * (i % 10), e);
+}
+
+// ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
 
 const objectFields = {
-  id: { type: "number", description: "GD object ID (e.g. 1 = default block, 8 = spike, 914 = text, 1007 = alpha trigger)" },
-  x: { type: "number", description: "X position in level units (one grid block = 30 units; blocks sit on multiples of 30 plus 15)" },
-  y: { type: "number", description: "Y position (the ground top is at 105 in a normal level; the first block row centers at y = 105)" },
-  rotation: { type: "number", description: "Rotation in degrees" },
+  id: { type: "number", description: "GD object ID (find any with gd_object_catalog)" },
+  x: { type: "number", description: "X in level units (1 block = 30; blocks sit at 15 + 30*n)" },
+  y: { type: "number", description: "Y in level units (ground top is 0; the first block row is centered at y = 15)" },
+  rotation: { type: "number", description: "Rotation in degrees (clockwise)" },
   scale: { type: "number", description: "Uniform scale (1 = normal)" },
   scale_x: { type: "number" },
   scale_y: { type: "number" },
@@ -128,17 +527,63 @@ const objectFields = {
   z_order: { type: "number" },
   extra: {
     type: "object",
-    description: "Any other GD object properties, as GD save keys to values, e.g. {\"31\": \"base64 text\"} for text objects",
+    description: "Any other GD object properties, as GD save keys to values (see gd_reference), e.g. {\"35\": \"0.5\"} for opacity",
     additionalProperties: { type: "string" },
   },
 };
 
+const area = {
+  x_min: { type: "number", description: "Left edge of the area (level units)" },
+  x_max: { type: "number", description: "Right edge" },
+};
+
 const tools = [
+  {
+    name: "gd_reference",
+    description: "READ THIS FIRST when building or decorating: GD's coordinate system, every object/trigger save key, color channel IDs, easing values, glow and deco object IDs, and how to make decoration look good.",
+    inputSchema: { type: "object", properties: {} },
+    run: async () => REFERENCE,
+  },
   {
     name: "gd_status",
     description: "See what Geometry Dash is showing right now: the screen (main menu, editor, playing...), the open level, object count, camera, and while playing the percent, attempts and player position.",
     inputSchema: { type: "object", properties: {} },
     cmd: "status",
+  },
+  {
+    name: "gd_screenshot",
+    description: "See GD's screen as a picture. Use it after every building or decoration change to check how it really looks. In the editor, move the view first with gd_editor_camera.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        width: { type: "number", description: "Picture width in pixels (160-1600, default 800)" },
+        hide_ui: { type: "boolean", description: "Hide the editor buttons (default true)" },
+      },
+    },
+    run: async (args, call) => {
+      const d = await must(call, { cmd: "screenshot", ...args });
+      return { image: d.png_base64, text: `${d.width}x${d.height}` };
+    },
+  },
+  {
+    name: "gd_object_catalog",
+    description: "Every object GD has, read from the game: ID, sprite frame name (tells what it is: 'glow', 'spike', 'd_' deco, 'edit_e' triggers...). With details: kind (solid, hazard, decoration, trigger...), size. Filter by search text, ID range, IDs or kind.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        search: { type: "string", description: "Part of the sprite name, e.g. glow, spike, pulse, square, d_cloud" },
+        from: { type: "number" }, to: { type: "number" },
+        ids: { type: "array", items: { type: "number" } },
+        type: { type: "number", description: "Only this kind: 0 solid, 2 hazard, 7 decoration, 20 trigger, 25 slope (see the list in the answer)" },
+        details: { type: "boolean", description: "Add kind and size (slower; max 600)" },
+        limit: { type: "number" },
+      },
+    },
+    run: async (args, call) => {
+      const d = await must(call, { cmd: "object_catalog", ...args });
+      for (const o of d.objects) if (o.type !== undefined) o.kind = OBJECT_TYPES[o.type] || `type ${o.type}`;
+      return d;
+    },
   },
   {
     name: "gd_menu",
@@ -199,33 +644,39 @@ const tools = [
         group: { type: "number", description: "Only objects in this group" },
         limit: { type: "number", description: "Max objects to return (default 300, max 5000)" },
         offset: { type: "number", description: "Skip this many matches (for paging)" },
-        full: { type: "boolean", description: "Also return each object's full GD save string" },
+        full: { type: "boolean", description: "Also return each object's full GD save string (shows trigger settings)" },
       },
     },
     cmd: "editor_get_objects",
   },
   {
     name: "gd_editor_add_objects",
-    description: "Place objects in the open editor level. Give a list of objects, and/or raw GD object strings. Can be undone in GD.",
+    description: "Place objects in the open editor level. Give a list of objects, and/or raw GD object strings (keys in gd_reference). Can be undone in GD.",
     inputSchema: {
       type: "object",
       properties: {
         objects: { type: "array", items: { type: "object", properties: objectFields, required: ["id"] } },
-        raw: { type: "string", description: "Raw GD objects, e.g. \"1,1,2,45,3,105;1,8,2,75,3,105\"" },
+        raw: { type: "string", description: "Raw GD objects, e.g. \"1,1,2,45,3,15;1,8,2,75,3,15\"" },
       },
     },
     cmd: "editor_add_objects",
   },
   {
     name: "gd_editor_edit_objects",
-    description: "Change objects in the open editor level: move (x, y or dx, dy), rotate, scale, flip, set groups or colors. Returns each object's new uid.",
+    description: "Change objects in the open editor level: move (x, y or dx, dy), rotate, scale, flip, colors, z order, any save key, and groups (set all, or add_groups / remove_groups). Returns each object's new uid.",
     inputSchema: {
       type: "object",
       properties: {
         uids: { type: "array", items: { type: "number" } },
         set: {
           type: "object",
-          properties: { ...objectFields, dx: { type: "number", description: "Move by this much on X" }, dy: { type: "number", description: "Move by this much on Y" } },
+          properties: {
+            ...objectFields,
+            dx: { type: "number", description: "Move by this much on X" },
+            dy: { type: "number", description: "Move by this much on Y" },
+            add_groups: { type: "array", items: { type: "number" }, description: "Add these groups, keep the others" },
+            remove_groups: { type: "array", items: { type: "number" }, description: "Remove these groups" },
+          },
         },
       },
       required: ["uids", "set"],
@@ -242,8 +693,33 @@ const tools = [
     cmd: "editor_delete_objects",
   },
   {
+    name: "gd_editor_selection",
+    description: "Work with what is selected in the editor: get what the player selected (to edit exactly that), select objects for them (set / add), or clear.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["get", "set", "add", "clear"], description: "Default get" },
+        uids: { type: "array", items: { type: "number" } },
+        full: { type: "boolean" },
+      },
+    },
+    cmd: "editor_selection",
+  },
+  {
+    name: "gd_editor_groups",
+    description: "Group IDs in the open level: which are used (object counts, and whether triggers target them) and free ones to use for new animated deco.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        free: { type: "number", description: "How many free group IDs to suggest (default 10)" },
+        free_from: { type: "number", description: "Start looking from this ID (e.g. 900 to keep your additions together)" },
+      },
+    },
+    cmd: "editor_groups",
+  },
+  {
     name: "gd_editor_set_color",
-    description: "Set a color channel in the open level (1-999, 1000 = BG, 1001 = Ground, 1002 = Line, 1009 = Ground 2, 1013/1014 = Middleground).",
+    description: "Set a color channel in the open level (1-999, 1000 = BG, 1001 = Ground, 1002 = Line, 1009 = Ground 2, 1013/1014 = Middleground). Use blending for glows and lights.",
     inputSchema: {
       type: "object",
       properties: {
@@ -255,6 +731,94 @@ const tools = [
       required: ["channel", "r", "g", "b"],
     },
     cmd: "editor_set_color",
+  },
+  {
+    name: "gd_editor_add_triggers",
+    description: "Add triggers without knowing GD's save keys: move, rotate, alpha, pulse, color, spawn, toggle, stop, follow, shake, animate, follow_player_y. Triggers fire when the player passes their x (or when spawned/touched).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        triggers: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: Object.keys(TRIGGER_IDS) },
+              x: { type: "number", description: "Where it fires (level units)" },
+              y: { type: "number", description: "Where it sits (default above the level)" },
+              target_group: { type: "number" },
+              target_channel: { type: "number", description: "Color channel (color trigger, or pulse on a channel)" },
+              duration: { type: "number", description: "Seconds" },
+              easing: { type: ["string", "number"], description: `One of: ${Object.keys(EASING).join(", ")}` },
+              move_x: { type: "number" }, move_y: { type: "number" },
+              lock_player_x: { type: "boolean" }, lock_player_y: { type: "boolean" },
+              target_pos_group: { type: "number", description: "Move: move to this group's position" },
+              degrees: { type: "number" }, times360: { type: "number" }, center_group: { type: "number" }, lock_rotation: { type: "boolean" },
+              opacity: { type: "number" },
+              rgb: { type: "array", items: { type: "number" }, description: "[r, g, b] for pulse / color" },
+              fade_in: { type: "number" }, hold: { type: "number" }, fade_out: { type: "number" }, exclusive: { type: "boolean" },
+              blending: { type: "boolean" },
+              delay: { type: "number", description: "Spawn delay / follow player Y delay" },
+              activate: { type: "boolean", description: "Toggle: true = turn group on" },
+              follow_group: { type: "number" }, x_mod: { type: "number" }, y_mod: { type: "number" },
+              strength: { type: "number" }, interval: { type: "number" }, animation_id: { type: "number" },
+              speed: { type: "number" }, offset: { type: "number" },
+              touch: { type: "boolean" }, spawn_triggered: { type: "boolean" }, multi: { type: "boolean" },
+              groups: { type: "array", items: { type: "number" }, description: "Groups of the trigger itself (so a spawn trigger can start it)" },
+              extra: { type: "object", additionalProperties: { type: ["string", "number"] }, description: "Any other save keys" },
+            },
+            required: ["type"],
+          },
+        },
+      },
+      required: ["triggers"],
+    },
+    run: async (args, call) => {
+      const uids = await addRaw(call, (args.triggers || []).map(triggerString));
+      return { added: uids };
+    },
+  },
+  {
+    name: "gd_deco",
+    description:
+      "Build a whole decoration layout in an area of the open level in one go. Styles: edge_glow (glow on every exposed edge of solid blocks), " +
+      "outline (lines on block edges), ground_glow, big_glows (soft background lights), particles (stars/dust, optionally floating up), " +
+      "rings (spinning rings of light, with rotate triggers), beams (background light beams that sway on the beat, with move triggers), " +
+      "pulse_beat (pulse triggers on a beat grid for a group or color), skyline (outlined neon towers with windows). " +
+      "Animated styles take free group IDs automatically. Give rgb to set the style's color channel. Check the result with gd_screenshot.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        style: { type: "string", enum: Object.keys(DECO_STYLES) },
+        ...area,
+        y_min: { type: "number" }, y_max: { type: "number" },
+        color_channel: { type: "number", description: "Channel the deco uses (each style has its own default, 950+)" },
+        rgb: { type: "array", items: { type: "number" }, description: "Set that channel to this [r, g, b]" },
+        blending: { type: "boolean", description: "Default true when rgb is given" },
+        opacity: { type: "number" },
+        count: { type: "number" }, seed: { type: "number" }, scale: { type: "number" }, z_order: { type: "number" },
+        sides: { type: "boolean", description: "edge_glow: also glow the left/right sides (default true)" },
+        thin: { type: "boolean", description: "ground_glow: thin strip instead of full glow" },
+        object_id: { type: "number", description: "outline: line object to use (default 507)" },
+        float: { type: "boolean", description: "particles: drift upward" },
+        float_distance: { type: "number" }, float_seconds: { type: "number" },
+        centers: { type: "array", items: { type: "array", items: { type: "number" } }, description: "rings: [[x, y], ...]" },
+        radius: { type: "number" }, degrees_per_second: { type: "number" }, y: { type: "number" },
+        spacing: { type: "number" }, distance: { type: "number" }, move_seconds: { type: "number" },
+        beat: { type: "number", description: "Beat length in level units (look at the spacing of existing pulse triggers; default 180)" },
+        beat_start: { type: "number" }, beats_per_move: { type: "number" }, beats_per_pulse: { type: "number" },
+        target_group: { type: "number" }, target_channel: { type: "number" },
+        fade_in: { type: "number" }, hold: { type: "number" }, fade_out: { type: "number" },
+        min_height: { type: "number" }, max_height: { type: "number" }, window_channel: { type: "number" },
+        group_from: { type: "number", description: "Look for free groups from this ID (default 900)" },
+      },
+      required: ["style", "x_min", "x_max"],
+    },
+    run: async (args, call) => {
+      const fn = DECO_STYLES[args.style];
+      if (!fn) throw new Error(`Unknown style ${args.style}`);
+      return fn(call, args);
+    },
   },
   {
     name: "gd_editor_camera",
@@ -273,7 +837,7 @@ const tools = [
   },
   {
     name: "gd_level_export",
-    description: "Get the open editor level as a raw GD level string (settings header + all objects).",
+    description: "Get the open editor level as a raw GD level string (settings header + all objects). Big levels give a lot of text: prefer gd_editor_get_objects with filters.",
     inputSchema: { type: "object", properties: {} },
     cmd: "level_export",
   },
@@ -290,11 +854,35 @@ const tools = [
 ];
 
 const instructions =
-  "Controls a running Geometry Dash (with the Connect mod). Call gd_status first to see where the game is. " +
-  "Editor tools need a level open in the editor (gd_my_level_open or gd_my_level_new with open = edit). " +
-  "Level units: one block = 30; the ground top is y = 105 at the start of a level.";
+  "Controls a running Geometry Dash (with the Connect mod). Call gd_status first to see where the game is, and gd_reference " +
+  "before building or decorating. Editor tools need a level open in the editor (gd_my_level_open or gd_my_level_new with open = edit). " +
+  "Level units: one block = 30; the ground top is y = 0, the first block row is centered at y = 15. " +
+  "Only add to a player's level unless they ask you to remove things, keep new animated deco in free groups (gd_editor_groups), " +
+  "and look at your work with gd_screenshot.";
 
 const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+
+// Runs one tool; `call` sends a command to GD (local, or remote through Firebase)
+async function runTool(name, args, call) {
+  const tool = byName[name];
+  if (!tool) return { content: [{ type: "text", text: `Unknown tool ${name}` }], isError: true };
+  try {
+    if (tool.run) {
+      const out = await tool.run(args || {}, call);
+      if (out && out.image) {
+        return { content: [{ type: "image", data: out.image, mimeType: "image/png" }, { type: "text", text: out.text || "" }], isError: false };
+      }
+      return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out, null, 1) }], isError: false };
+    }
+    const answer = await call({ cmd: tool.cmd, ...(args || {}) });
+    const text = answer.ok ? JSON.stringify(answer.data ?? "done", null, 1) : `Error: ${answer.error}`;
+    return { content: [{ type: "text", text }], isError: !answer.ok };
+  } catch (e) {
+    return { content: [{ type: "text", text: `Error: ${e.message || e}` }], isError: true };
+  }
+}
+
+const toolList = () => tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
 
 // ---------------------------------------------------------------------------
 // MCP over stdio (JSON-RPC 2.0, one message per line)
@@ -321,19 +909,10 @@ async function handle(msg) {
       });
     }
     if (method === "ping") return isRequest && send({ jsonrpc: "2.0", id, result: {} });
-    if (method === "tools/list") {
-      return send({
-        jsonrpc: "2.0",
-        id,
-        result: { tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) },
-      });
-    }
+    if (method === "tools/list") return send({ jsonrpc: "2.0", id, result: { tools: toolList() } });
     if (method === "tools/call") {
-      const tool = byName[params?.name];
-      if (!tool) return send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool ${params?.name}` } });
-      const answer = await callGD({ cmd: tool.cmd, ...(params.arguments || {}) });
-      const text = answer.ok ? JSON.stringify(answer.data ?? "done", null, 1) : `Error: ${answer.error}`;
-      return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: !answer.ok } });
+      if (!byName[params?.name]) return send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool ${params?.name}` } });
+      return send({ jsonrpc: "2.0", id, result: await runTool(params.name, params.arguments, callGD) });
     }
     if (method?.startsWith("notifications/")) return; // nothing to do
     if (isRequest) send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
@@ -342,7 +921,7 @@ async function handle(msg) {
   }
 }
 
-module.exports = { tools, instructions, callRemote, SERVER_INFO };
+module.exports = { tools, toolList, runTool, instructions, callRemote, SERVER_INFO, triggerString, DECO_STYLES };
 
 if (require.main === module) {
   const rl = readline.createInterface({ input: process.stdin, terminal: false });

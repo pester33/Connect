@@ -7,7 +7,7 @@
 	},
 	"id": "pester.connect",
 	"name": "Connect",
-	"version": "v1.1.1",
+	"version": "v1.2.0",
 	"developer": "Pester",
 	"description": "Connects Claude (through MCP) to Geometry Dash on PC or phone: Claude can build in the editor, open and play levels, and read and write level files.",
 	"tags": [

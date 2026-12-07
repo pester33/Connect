@@ -10,7 +10,10 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <map>
 #include <memory>
+#include <set>
+#include <vector>
 
 #include "server.hpp"
 
@@ -89,10 +92,22 @@ static std::string objectString(GameObject* obj, LevelEditorLayer* editor) {
     return std::string(obj->getSaveString(editor));
 }
 
+// The editor draws objects 90 units higher than their saved position (the ground sits at y = 90 on
+// screen). Everything Claude sees and sends uses the saved ("level") coordinates: ground top y = 0,
+// first block row centered at y = 15.
+static constexpr float EDITOR_Y_OFFSET = 90.f;
+
+static CCPoint levelPos(GameObject* obj) {
+    auto p = obj->getPosition();
+    return { p.x, p.y - EDITOR_Y_OFFSET };
+}
+
 static matjson::Value describeObject(GameObject* obj, LevelEditorLayer* editor, bool full) {
     auto saved = objectString(obj, editor);
     auto props = parseProps(saved);
-    auto pos = obj->getPosition();
+    auto pos = levelPos(obj);
+    if (auto sx = utils::numFromString<float>(getProp(props, "2"))) pos.x = sx.unwrap();
+    if (auto sy = utils::numFromString<float>(getProp(props, "3"))) pos.y = sy.unwrap();
     auto out = matjson::makeObject({
         { "uid", obj->m_uniqueID },
         { "id", obj->m_objectID },
@@ -147,6 +162,27 @@ static void applyFields(Props& props, matjson::Value const& o) {
         if (g.empty()) removeProp(props, "57");
         else setProp(props, "57", g);
     }
+    // add / remove single groups without touching the others
+    if (o["add_groups"].isArray() || o["remove_groups"].isArray()) {
+        std::vector<std::string> list;
+        auto cur = getProp(props, "57");
+        if (!cur.empty()) list = utils::string::split(cur, ".");
+        if (o["add_groups"].isArray()) {
+            for (auto& id : o["add_groups"]) {
+                auto s = fmtNum(id.asDouble().unwrapOr(0));
+                if (s != "0" && std::find(list.begin(), list.end(), s) == list.end()) list.push_back(s);
+            }
+        }
+        if (o["remove_groups"].isArray()) {
+            for (auto& id : o["remove_groups"]) {
+                auto s = fmtNum(id.asDouble().unwrapOr(0));
+                std::erase(list, s);
+            }
+        }
+        if (list.size() > 10) list.resize(10); // GD keeps at most 10 groups per object
+        if (list.empty()) removeProp(props, "57");
+        else setProp(props, "57", utils::string::join(list, "."));
+    }
     // anything else, in GD's own key/value form: "extra": {"10": "0.5", ...}
     if (o["extra"].isObject()) {
         for (auto& [k, v] : o["extra"]) {
@@ -179,6 +215,134 @@ static void removeObjects(LevelEditorLayer* ed, std::vector<GameObject*> const& 
         if (obj->m_isSelected && ed->m_editorUI) ed->m_editorUI->deselectObject(obj);
         ed->removeObject(obj, !undoable);
     }
+}
+
+static std::vector<int> groupsOf(GameObject* obj, LevelEditorLayer* ed) {
+    std::vector<int> out;
+    auto g = getProp(parseProps(objectString(obj, ed)), "57");
+    if (g.empty()) return out;
+    for (auto& s : utils::string::split(g, ".")) {
+        if (auto n = utils::numFromString<int>(s)) out.push_back(n.unwrap());
+    }
+    return out;
+}
+
+// ----- tiny PNG writer (no compression library needed: zlib "stored" blocks)
+static uint32_t crc32Of(uint8_t const* data, size_t len, uint32_t crc = 0) {
+    static uint32_t table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = true;
+    }
+    crc = ~crc;
+    for (size_t i = 0; i < len; i++) crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+static void putU32(std::vector<uint8_t>& v, uint32_t x) {
+    v.push_back(x >> 24); v.push_back(x >> 16); v.push_back(x >> 8); v.push_back(x);
+}
+
+static void pngChunk(std::vector<uint8_t>& out, char const* type, std::vector<uint8_t> const& data) {
+    putU32(out, static_cast<uint32_t>(data.size()));
+    std::vector<uint8_t> body(type, type + 4);
+    body.insert(body.end(), data.begin(), data.end());
+    out.insert(out.end(), body.begin(), body.end());
+    putU32(out, crc32Of(body.data(), body.size()));
+}
+
+// rgb: w*h*3 bytes, top row first
+static std::vector<uint8_t> encodePNG(std::vector<uint8_t> const& rgb, int w, int h) {
+    std::vector<uint8_t> raw;
+    raw.reserve((w * 3 + 1) * h);
+    for (int y = 0; y < h; y++) {
+        raw.push_back(0); // no filter
+        raw.insert(raw.end(), rgb.begin() + y * w * 3, rgb.begin() + (y + 1) * w * 3);
+    }
+    std::vector<uint8_t> z = { 0x78, 0x01 };
+    size_t pos = 0;
+    while (pos < raw.size() || raw.empty()) {
+        size_t n = std::min<size_t>(65535, raw.size() - pos);
+        bool last = pos + n >= raw.size();
+        z.push_back(last ? 1 : 0);
+        z.push_back(n & 0xFF); z.push_back(n >> 8);
+        z.push_back(~n & 0xFF); z.push_back((~n >> 8) & 0xFF);
+        z.insert(z.end(), raw.begin() + pos, raw.begin() + pos + n);
+        pos += n;
+        if (last) break;
+    }
+    uint32_t a = 1, b = 0;
+    for (auto c : raw) { a = (a + c) % 65521; b = (b + a) % 65521; }
+    putU32(z, (b << 16) | a);
+
+    std::vector<uint8_t> out = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+    std::vector<uint8_t> ihdr;
+    putU32(ihdr, w); putU32(ihdr, h);
+    ihdr.insert(ihdr.end(), { 8, 2, 0, 0, 0 }); // 8-bit RGB
+    pngChunk(out, "IHDR", ihdr);
+    pngChunk(out, "IDAT", z);
+    pngChunk(out, "IEND", {});
+    return out;
+}
+
+static std::string toBase64(std::vector<uint8_t> const& data) {
+    static constexpr char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < data.size(); i += 3) {
+        uint32_t n = data[i] << 16;
+        if (i + 1 < data.size()) n |= data[i + 1] << 8;
+        if (i + 2 < data.size()) n |= data[i + 2];
+        out += chars[(n >> 18) & 63];
+        out += chars[(n >> 12) & 63];
+        out += i + 1 < data.size() ? chars[(n >> 6) & 63] : '=';
+        out += i + 2 < data.size() ? chars[n & 63] : '=';
+    }
+    return out;
+}
+
+// Renders what GD shows (optionally without the editor buttons) into a small PNG
+static std::string screenshotBase64(int maxWidth, bool hideUI, int& outW, int& outH) {
+    auto director = CCDirector::sharedDirector();
+    auto scene = director->getRunningScene();
+    if (!scene) return "";
+    auto win = director->getWinSize();
+    auto rt = CCRenderTexture::create(static_cast<int>(win.width), static_cast<int>(win.height), kCCTexture2DPixelFormat_RGBA8888);
+    if (!rt) return "";
+
+    auto ed = LevelEditorLayer::get();
+    auto ui = ed ? static_cast<CCNode*>(ed->m_editorUI) : nullptr;
+    bool uiWasVisible = ui && ui->isVisible();
+    if (hideUI && ui) ui->setVisible(false);
+
+    rt->beginWithClear(0, 0, 0, 1);
+    scene->visit();
+    rt->end();
+
+    if (ui) ui->setVisible(uiWasVisible);
+
+    auto image = rt->newCCImage(true);
+    if (!image) return "";
+    int iw = image->getWidth(), ih = image->getHeight();
+    auto px = image->getData();
+    int step = std::max(1, (iw + maxWidth - 1) / maxWidth);
+    int w = iw / step, h = ih / step;
+    std::vector<uint8_t> rgb;
+    rgb.reserve(w * h * 3);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            auto p = px + ((y * step) * iw + x * step) * 4;
+            rgb.push_back(p[0]); rgb.push_back(p[1]); rgb.push_back(p[2]);
+        }
+    }
+    image->release();
+    outW = w; outH = h;
+    return toBase64(encodePNG(rgb, w, h));
 }
 
 // The level string without its header (header = settings and colors, before the first ';')
@@ -377,6 +541,54 @@ static void dispatch(matjson::Value const& req, Reply reply) {
         return; // replies when the search is done
     }
 
+    // Every object GD knows: its ID, sprite name and (with details) its kind and size.
+    // Read straight from the game, so it is always complete for this GD version.
+    if (cmd == "object_catalog") {
+        auto box = ObjectToolbox::sharedState();
+        if (!box) return reply(fail("GD's object list isn't loaded yet"));
+        int from = static_cast<int>(num(req, "from", 1));
+        int to = static_cast<int>(num(req, "to", 1000000));
+        auto search = utils::string::toLower(str(req, "search"));
+        bool details = flag(req, "details");
+        int typeFilter = has(req, "type") ? static_cast<int>(num(req, "type")) : -1;
+        int limit = std::clamp(static_cast<int>(num(req, "limit", details ? 300 : 5000)), 1, details ? 600 : 6000);
+        std::vector<matjson::Value> list;
+        int matched = 0;
+        std::set<int> onlyIds;
+        if (req["ids"].isArray()) for (auto& v : req["ids"]) onlyIds.insert(static_cast<int>(v.asDouble().unwrapOr(0)));
+        for (auto& [id, frameName] : box->m_allKeys) {
+            if (id < from || id > to) continue;
+            if (!onlyIds.empty() && !onlyIds.contains(id)) continue;
+            std::string frame = std::string(frameName);
+            if (!search.empty() && utils::string::toLower(frame).find(search) == std::string::npos) continue;
+            auto entry = matjson::makeObject({ { "id", id }, { "frame", frame } });
+            if (details || typeFilter >= 0) {
+                auto obj = GameObject::createWithKey(id);
+                if (!obj) continue;
+                int type = static_cast<int>(obj->m_objectType);
+                if (typeFilter >= 0 && type != typeFilter) continue;
+                entry.set("type", type);
+                if (details) {
+                    auto size = obj->getContentSize();
+                    entry.set("w", size.width);
+                    entry.set("h", size.height);
+                    entry.set("trigger", obj->m_isTrigger);
+                }
+            }
+            matched++;
+            if (static_cast<int>(list.size()) < limit) list.push_back(entry);
+        }
+        return reply(ok(matjson::makeObject({ { "matched", matched }, { "objects", matjson::Value(list) } })));
+    }
+
+    // A picture of what GD shows right now
+    if (cmd == "screenshot" || cmd == "editor_screenshot") {
+        int w = 0, h = 0;
+        auto png = screenshotBase64(std::clamp(static_cast<int>(num(req, "width", 800)), 160, 1600), flag(req, "hide_ui", true), w, h);
+        if (png.empty()) return reply(fail("Couldn't take the picture"));
+        return reply(ok(matjson::makeObject({ { "png_base64", png }, { "width", w }, { "height", h } })));
+    }
+
     // ----- everything below needs the editor
     if (cmd.starts_with("editor_") || cmd.starts_with("level_")) {
         auto ed = needEditor(reply);
@@ -394,7 +606,7 @@ static void dispatch(matjson::Value const& req, Reply reply) {
             int matched = 0;
             if (ed->m_objects) {
                 for (auto obj : CCArrayExt<GameObject*>(ed->m_objects)) {
-                    auto pos = obj->getPosition();
+                    auto pos = levelPos(obj);
                     if (pos.x < x0 || pos.x > x1 || pos.y < y0 || pos.y > y1) continue;
                     if (idFilter && obj->m_objectID != idFilter) continue;
                     if (groupFilter) {
@@ -469,6 +681,64 @@ static void dispatch(matjson::Value const& req, Reply reply) {
             return reply(ok(matjson::makeObject({ { "edited", matjson::Value(results) } })));
         }
 
+        // What the player has selected in the editor, or select objects for them
+        if (cmd == "editor_selection") {
+            auto ui = ed->m_editorUI;
+            if (!ui) return reply(fail("The editor isn't ready"));
+            auto action = str(req, "action", "get");
+            if (action == "clear") {
+                ui->deselectAll();
+            } else if (action == "set" || action == "add") {
+                if (action == "set") ui->deselectAll();
+                auto map = objectsByUid(ed);
+                auto arr = CCArray::create();
+                if (req["uids"].isArray()) {
+                    for (auto& u : req["uids"]) {
+                        auto it = map.find(static_cast<int>(u.asDouble().unwrapOr(-1)));
+                        if (it != map.end()) arr->addObject(it->second);
+                    }
+                }
+                if (arr->count()) ui->selectObjects(arr, true);
+                ui->updateButtons();
+            }
+            std::vector<matjson::Value> list;
+            bool full = flag(req, "full");
+            if (auto sel = ui->getSelectedObjects()) {
+                for (auto obj : CCArrayExt<GameObject*>(sel)) list.push_back(describeObject(obj, ed, full));
+            }
+            return reply(ok(matjson::makeObject({ { "selected", matjson::Value(list) } })));
+        }
+
+        // Which group IDs are used (and how often), and free ones to use next
+        if (cmd == "editor_groups") {
+            std::map<int, int> counts;
+            if (ed->m_objects) {
+                for (auto obj : CCArrayExt<GameObject*>(ed->m_objects)) {
+                    for (int g : groupsOf(obj, ed)) counts[g]++;
+                }
+            }
+            // triggers that target a group count as "using" it too, so free groups really are free
+            std::set<int> targeted;
+            if (ed->m_objects) {
+                for (auto obj : CCArrayExt<GameObject*>(ed->m_objects)) {
+                    if (!obj->m_isTrigger) continue;
+                    auto props = parseProps(objectString(obj, ed));
+                    for (auto key : { "51", "71" }) {
+                        if (auto n = utils::numFromString<int>(getProp(props, key))) if (n.unwrap() > 0) targeted.insert(n.unwrap());
+                    }
+                }
+            }
+            int want = std::clamp(static_cast<int>(num(req, "free", 10)), 0, 200);
+            int start = std::max(1, static_cast<int>(num(req, "free_from", 1)));
+            std::vector<matjson::Value> free;
+            for (int g = start; g < 10000 && static_cast<int>(free.size()) < want; g++) {
+                if (!counts.contains(g) && !targeted.contains(g)) free.push_back(g);
+            }
+            std::vector<matjson::Value> used;
+            for (auto& [g, c] : counts) used.push_back(matjson::makeObject({ { "group", g }, { "objects", c }, { "targeted", targeted.contains(g) } }));
+            return reply(ok(matjson::makeObject({ { "used", matjson::Value(used) }, { "free", matjson::Value(free) } })));
+        }
+
         if (cmd == "editor_set_color") {
             int channel = static_cast<int>(num(req, "channel"));
             auto settings = ed->m_levelSettings ? ed->m_levelSettings->m_effectManager : nullptr;
@@ -520,7 +790,10 @@ static void dispatch(matjson::Value const& req, Reply reply) {
             auto win = CCDirector::sharedDirector()->getWinSize();
             CCPoint mid = { win.width / 2, win.height / 2 };
             auto center = layer->convertToNodeSpace(mid);
-            CCPoint target = { static_cast<float>(num(req, "x", center.x)), static_cast<float>(num(req, "y", center.y)) };
+            CCPoint target = {
+                static_cast<float>(num(req, "x", center.x)),
+                has(req, "y") ? static_cast<float>(num(req, "y")) + EDITOR_Y_OFFSET : center.y,
+            };
             layer->setScale(zoom);
             layer->setPosition(mid - target * zoom);
             return reply(ok());

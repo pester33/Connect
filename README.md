@@ -61,12 +61,19 @@ Keep the URL private: it contains your pair code.
 ## Tools Claude gets
 | Tool | What it does |
 |---|---|
+| `gd_reference` | Built-in guide: coordinates, every object and trigger key, color channels, easings, glow/deco IDs, deco tips |
+| `gd_screenshot` | A picture of GD's screen, so Claude can see its own building and decoration |
+| `gd_object_catalog` | Every object in GD (read from the game): ID, sprite name, kind (solid, hazard, deco, trigger...), size |
 | `gd_status` | Current screen, open level, object count, camera; while playing: percent, attempts, player position |
 | `gd_menu` | Go to the main menu |
 | `gd_my_levels_list` / `gd_my_level_open` / `gd_my_level_new` | Your own levels: list, open (edit or play), create (optionally from a level string) |
 | `gd_online_level_open` | Open an online level by ID (optionally play it) |
 | `gd_editor_get_objects` | Read objects (filter by area, object ID, group) |
-| `gd_editor_add_objects` / `gd_editor_edit_objects` / `gd_editor_delete_objects` | Place, change, delete objects |
+| `gd_editor_add_objects` / `gd_editor_edit_objects` / `gd_editor_delete_objects` | Place, change (incl. add/remove groups), delete objects |
+| `gd_editor_selection` | Get what you selected in the editor, or select objects for you |
+| `gd_editor_groups` | Used group IDs (and which triggers target them), free ones for new deco |
+| `gd_editor_add_triggers` | Move, rotate, alpha, pulse, color, spawn, toggle, stop, follow, shake, animate, follow player Y, with plain settings |
+| `gd_deco` | Whole deco layouts in one go: edge_glow, outline, ground_glow, big_glows, particles, rings, beams, pulse_beat, skyline |
 | `gd_editor_set_color` | Set a color channel (BG, Ground, 1-999...) |
 | `gd_editor_camera` / `gd_editor_playtest` | Move the view, start/stop playtest |
 | `gd_level_export` / `gd_level_import` | The open level as a raw level string, or load objects from one |
