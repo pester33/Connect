@@ -49,7 +49,7 @@ begin
 end $$;
 
 -- GD side: answer a command (p_id is numeric so "5" and "5.0" both work)
-drop function if exists public.connect_reply(text, numeric, text);
+drop function if exists public.connect_reply(text, bigint, text);
 create or replace function public.connect_reply(p_code text, p_id numeric, p_result text)
 returns void
 language plpgsql security definer set search_path = public
