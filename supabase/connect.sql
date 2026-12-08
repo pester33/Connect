@@ -48,15 +48,16 @@ begin
     returning m.id, m.payload;
 end $$;
 
--- GD side: answer a command
-create or replace function public.connect_reply(p_code text, p_id bigint, p_result text)
+-- GD side: answer a command (p_id is numeric so "5" and "5.0" both work)
+drop function if exists public.connect_reply(text, numeric, text);
+create or replace function public.connect_reply(p_code text, p_id numeric, p_result text)
 returns void
 language plpgsql security definer set search_path = public
 as $$
 begin
   if p_code is null or length(p_code) < 12 then raise exception 'bad pair code'; end if;
   if length(p_result) > 8000000 then p_result := '{"ok":false,"error":"Answer too big"}'; end if;
-  update connect_messages set result = p_result where code = upper(p_code) and id = p_id;
+  update connect_messages set result = p_result where code = upper(p_code) and id = p_id::bigint;
 end $$;
 
 -- AI side: pick up the answer (removes the message), null while GD hasn't answered
@@ -81,8 +82,10 @@ begin
 end $$;
 
 revoke execute on function public.connect_send(text, text), public.connect_poll(text),
-  public.connect_reply(text, bigint, text), public.connect_result(text, bigint),
+  public.connect_reply(text, numeric, text), public.connect_result(text, bigint),
   public.connect_cancel(text, bigint) from public;
 grant execute on function public.connect_send(text, text), public.connect_poll(text),
-  public.connect_reply(text, bigint, text), public.connect_result(text, bigint),
+  public.connect_reply(text, numeric, text), public.connect_result(text, bigint),
   public.connect_cancel(text, bigint) to anon, authenticated;
+
+notify pgrst, 'reload schema';

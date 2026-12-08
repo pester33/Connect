@@ -1083,7 +1083,7 @@ public:
             *answered = true;
             auto req = this->request(matjson::makeObject({
                 { "p_code", pairCode() },
-                { "p_id", static_cast<double>(id) },
+                { "p_id", static_cast<std::intmax_t>(id) }, // a whole number: Supabase rejects "5.0" for a bigint
                 { "p_result", v.dump(matjson::NO_INDENTATION) },
             }));
             this->fire(std::move(req), "POST", this->rpc("connect_reply"));
