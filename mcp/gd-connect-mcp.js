@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Geometry Dash Connect: MCP bridge
 // Claude starts this file; it passes Claude's tool calls to the Connect mod running inside GD
-// (a local server on 127.0.0.1, or GD on your phone through Firebase). No packages needed, just Node.js 18+.
+// (a local server on 127.0.0.1, or GD on your phone through Supabase). No packages needed, just Node.js 18+.
 
 const http = require("http");
 const readline = require("readline");
@@ -9,8 +9,11 @@ const readline = require("readline");
 const PORT = Number(process.env.GD_CONNECT_PORT || 47390);
 // Pair code from the Connect popup in GD (the AI button on the main menu): lets Claude reach GD on your phone
 const CODE = (process.env.GD_CONNECT_CODE || "").trim().toUpperCase();
-const FIREBASE = (process.env.GD_CONNECT_FIREBASE || "https://playground-z-1daf9-default-rtdb.firebaseio.com").replace(/\/+$/, "");
-const SERVER_INFO = { name: "geometry-dash-connect", version: "1.3.0" };
+// Connect's Supabase project (only the publishable key: safe to share; the database only allows
+// the functions in supabase/connect.sql, and each needs the pair code)
+const SUPABASE_URL = (process.env.GD_CONNECT_SUPABASE_URL || "https://iquxydvgngzdgvuwjvve.supabase.co").replace(/\/+$/, "");
+const SUPABASE_KEY = process.env.GD_CONNECT_SUPABASE_KEY || "sb_publishable_nQXmv-XW2atY0H74aNL4bQ_hxR6Kp12";
+const SERVER_INFO = { name: "geometry-dash-connect", version: "1.4.0" };
 
 // The name shown on the AI cursor in GD's editor. Taken from the AI app that connects
 // (Claude, Cursor, ChatGPT, Gemini, Copilot...), or set GD_CONNECT_AI_NAME to choose your own.
@@ -72,43 +75,50 @@ function callLocal(payload, path = "/cmd") {
   });
 }
 
-// Through Firebase: drop the command under the pair code, wait for GD on the phone to answer
+// Through Supabase: leave the command under the pair code, wait for GD on the phone to answer
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+async function rpc(fn, body) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    const err = new Error(
+      res.status === 404 ? "Supabase isn't set up for Connect yet (run supabase/connect.sql)."
+      : res.status === 401 || res.status === 403 ? "Supabase refused the key."
+      : /bad pair code/.test(text) ? "That pair code isn't valid (it has 12 characters, like ABCD-EFGH-JKLM)."
+      : `Supabase error ${res.status}: ${text.slice(0, 150)}`
+    );
+    throw err;
+  }
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
 async function callRemote(payload, code = CODE) {
-  const base = `${FIREBASE}/connect/${encodeURIComponent(code)}`;
+  code = String(code || "").trim().toUpperCase();
   try {
-    const sent = await fetch(`${base}/cmd.json`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ p: JSON.stringify(payload), t: { ".sv": "timestamp" } }),
-    });
-    if (!sent.ok) {
-      return { ok: false, error: sent.status === 401 || sent.status === 403
-        ? "Firebase refused the command. Check the pair code (12 characters) and the database rules."
-        : `Firebase error ${sent.status}` };
-    }
-    const { name: id } = await sent.json();
+    const id = await rpc("connect_send", { p_code: code, p_payload: JSON.stringify(payload) });
     const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
       await sleep(350);
-      const res = await fetch(`${base}/res/${id}.json`);
-      if (!res.ok) continue;
-      const answer = await res.json();
-      if (answer && typeof answer.r === "string") {
-        fetch(`${base}/res/${id}.json`, { method: "DELETE" }).catch(() => {});
+      const answer = await rpc("connect_result", { p_code: code, p_id: id });
+      if (typeof answer === "string") {
         try {
-          return JSON.parse(answer.r);
+          return JSON.parse(answer);
         } catch {
           return { ok: false, error: "Bad answer from GD" };
         }
       }
     }
     // nobody picked it up: take it back so it doesn't run later by surprise
-    fetch(`${base}/cmd/${id}.json`, { method: "DELETE" }).catch(() => {});
+    rpc("connect_cancel", { p_code: code, p_id: id }).catch(() => {});
     return { ok: false, error: "GD on your phone didn't answer. Is GD open with Connect, and is the pair code right?" };
   } catch (e) {
-    return { ok: false, error: `Couldn't reach Firebase: ${e.message}` };
+    return { ok: false, error: e.message || String(e) };
   }
 }
 
@@ -879,7 +889,7 @@ const instructions =
 
 const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
 
-// Runs one tool; `call` sends a command to GD (local, or remote through Firebase)
+// Runs one tool; `call` sends a command to GD (local, or remote through Supabase)
 async function runTool(name, args, call) {
   const tool = byName[name];
   if (!tool) return { content: [{ type: "text", text: `Unknown tool ${name}` }], isError: true };

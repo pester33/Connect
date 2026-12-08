@@ -7,7 +7,7 @@
 	},
 	"id": "pester.connect",
 	"name": "Connect",
-	"version": "v1.3.0",
+	"version": "v1.4.0",
 	"developer": "Pester",
 	"description": "Connects Claude or any AI app with MCP to Geometry Dash on PC or phone: build and decorate in the editor, see the screen, open and play levels. An AI cursor shows where it works.",
 	"tags": [
@@ -32,8 +32,20 @@
 		"remote": {
 			"type": "bool",
 			"name": "Remote connection (pair code)",
-			"description": "Let Claude reach this GD from Claude Desktop on another device, using your pair code (tap the AI button on the main menu). Needed on phones.",
+			"description": "Let an AI app reach this GD from another device, using your pair code (tap the AI button on the main menu). Needed on phones. Goes through Supabase.",
 			"default": true
+		},
+		"supabase-url": {
+			"type": "string",
+			"name": "Supabase URL (advanced)",
+			"description": "Leave empty to use Connect's own server. Only change this if you run your own copy of supabase/connect.sql.",
+			"default": ""
+		},
+		"supabase-key": {
+			"type": "string",
+			"name": "Supabase publishable key (advanced)",
+			"description": "The sb_publishable_ key for the URL above. Never put a secret key here.",
+			"default": ""
 		},
 		"check-updates": {
 			"type": "bool",

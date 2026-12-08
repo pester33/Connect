@@ -957,10 +957,24 @@ static void dispatch(matjson::Value const& req, Reply reply) {
 }
 
 // ---------------------------------------------------------------------------
-// Remote connection (phones): commands come through Firebase, under your pair code
+// Remote connection (phones): commands come through Supabase, under your pair code
+// (database functions from supabase/connect.sql; only the publishable key is used)
 // ---------------------------------------------------------------------------
 
-static constexpr auto FIREBASE_URL = "https://playground-z-1daf9-default-rtdb.firebaseio.com";
+static constexpr auto DEFAULT_SUPABASE_URL = "https://iquxydvgngzdgvuwjvve.supabase.co";
+static constexpr auto DEFAULT_SUPABASE_KEY = "sb_publishable_nQXmv-XW2atY0H74aNL4bQ_hxR6Kp12";
+
+static std::string supabaseUrl() {
+    auto url = Mod::get()->getSettingValue<std::string>("supabase-url");
+    if (url.empty()) url = DEFAULT_SUPABASE_URL;
+    while (!url.empty() && url.back() == '/') url.pop_back();
+    return url;
+}
+
+static std::string supabaseKey() {
+    auto key = Mod::get()->getSettingValue<std::string>("supabase-key");
+    return key.empty() ? DEFAULT_SUPABASE_KEY : key;
+}
 
 static void setTimeout(web::WebRequest& req, int secs);
 
@@ -1009,13 +1023,15 @@ public:
             schedule_selector(RelayPoller::tick), this, 0.6f, false);
     }
 
-    std::string base() const {
-        return fmt::format("{}/connect/{}", FIREBASE_URL, pairCode());
+    std::string rpc(char const* fn) const {
+        return fmt::format("{}/rest/v1/rpc/{}", supabaseUrl(), fn);
     }
 
-    web::WebRequest request() {
+    web::WebRequest request(matjson::Value body) {
         web::WebRequest req;
         setTimeout(req, 15);
+        req.header("apikey", supabaseKey());
+        req.bodyJSON(body);
         return req;
     }
 
@@ -1030,42 +1046,47 @@ public:
     void tick(float) {
         if (m_polling || !Mod::get()->getSettingValue<bool>("remote")) return;
         m_polling = true;
-        m_pollTask.spawn(this->request().get(this->base() + "/cmd.json"), [this](web::WebResponse res) {
+        auto req = this->request(matjson::makeObject({ { "p_code", pairCode() } }));
+        m_pollTask.spawn(req.post(this->rpc("connect_poll")), [this](web::WebResponse res) {
             m_polling = false;
             if (!res.ok()) {
                 m_failures++;
-                m_status = res.code() == 401 || res.code() == 403
-                    ? "Firebase refused it (check the database rules)"
-                    : fmt::format("Can't reach Firebase (HTTP {})", res.code());
+                m_status = res.code() == 404
+                    ? "Supabase isn't set up (run connect.sql)"
+                    : res.code() == 401 || res.code() == 403
+                    ? "Supabase refused it (check the key)"
+                    : fmt::format("Can't reach Supabase (HTTP {})", res.code());
                 return;
             }
             m_failures = 0;
-            m_status = "Waiting for Claude";
+            m_status = "Waiting for the AI";
             auto json = res.json().unwrapOr(matjson::Value());
-            if (!json.isObject()) return;
-            std::vector<std::pair<std::string, std::string>> cmds;
-            for (auto& [id, value] : json) {
-                if (m_handled.contains(id)) continue;
-                cmds.push_back({ id, value["p"].asString().unwrapOr("") });
+            if (!json.isArray()) return;
+            std::vector<std::pair<int64_t, std::string>> cmds;
+            for (auto& row : json) {
+                auto id = static_cast<int64_t>(row["id"].asDouble().unwrapOr(0));
+                if (!id || m_handled.contains(std::to_string(id))) continue;
+                cmds.push_back({ id, row["payload"].asString().unwrapOr("") });
             }
-            std::sort(cmds.begin(), cmds.end()); // Firebase push IDs sort by time
+            std::sort(cmds.begin(), cmds.end()); // ids count up in the order they were sent
             for (auto& [id, payload] : cmds) this->run(id, payload);
         });
     }
 
-    void run(std::string id, std::string payload) {
-        m_handled.insert(id);
+    void run(int64_t id, std::string payload) {
+        m_handled.insert(std::to_string(id));
         m_lastCommand = std::chrono::steady_clock::now();
         m_hadCommand = true;
         auto answered = std::make_shared<bool>(false);
         Reply reply = [this, id, answered](matjson::Value v) {
             if (*answered) return;
             *answered = true;
-            // the answer goes back as a string, so Firebase can't reshape it
-            auto put = this->request();
-            put.bodyJSON(matjson::makeObject({ { "r", v.dump(matjson::NO_INDENTATION) } }));
-            this->fire(std::move(put), "PUT", this->base() + "/res/" + id + ".json");
-            this->fire(this->request(), "DELETE", this->base() + "/cmd/" + id + ".json");
+            auto req = this->request(matjson::makeObject({
+                { "p_code", pairCode() },
+                { "p_id", static_cast<double>(id) },
+                { "p_result", v.dump(matjson::NO_INDENTATION) },
+            }));
+            this->fire(std::move(req), "POST", this->rpc("connect_reply"));
         };
         auto parsed = matjson::parse(payload);
         if (!parsed) return reply(fail("Bad command"));
@@ -1077,10 +1098,10 @@ public:
     }
 
     std::string lastCommandText() const {
-        if (!m_hadCommand) return "Claude hasn't connected yet";
+        if (!m_hadCommand) return "No AI has connected yet";
         auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_lastCommand).count();
-        if (secs < 60) return fmt::format("Claude connected {}s ago", secs);
-        return fmt::format("Claude connected {}m ago", secs / 60);
+        if (secs < 60) return fmt::format("AI connected {}s ago", secs);
+        return fmt::format("AI connected {}m ago", secs / 60);
     }
 };
 

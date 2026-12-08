@@ -1,5 +1,5 @@
 // Geometry Dash Connect: online MCP connector (runs on Vercel)
-// Lets the Claude app (phone, web, desktop) reach GD on your phone through Firebase.
+// Lets the Claude app (phone, web, desktop) reach GD on your phone through Supabase.
 // Add it in Claude as a custom connector:  https://YOUR-APP.vercel.app/api/mcp?code=YOUR-PAIR-CODE
 
 const { friendlyAIName, tools, toolList, runTool, instructions, callRemote, SERVER_INFO } = require("../mcp/gd-connect-mcp.js");

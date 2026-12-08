@@ -67,7 +67,7 @@ The AI cursor in GD's editor shows the app's name (Claude, Cursor, Gemini...). T
      "env": { "GD_CONNECT_CODE": "K7QM-2XRP-91TD" }
    }
    ```
-3. Restart Claude Desktop. The bridge tries GD on your PC first, and if it isn't open there, it reaches your phone through Firebase.
+3. Restart Claude Desktop. The bridge tries GD on your PC first, and if it isn't open there, it reaches your phone through Supabase.
 
 **New code** in the popup makes a fresh code; the old one stops working right away.
 
@@ -103,6 +103,6 @@ Keep the URL private: it contains your pair code.
 
 ## Safety
 - The server only listens on `127.0.0.1`, so nothing outside your PC can connect.
-- The phone connection goes through Firebase under your pair code: only someone who knows the code can send commands. Make a new code any time.
+- The phone connection goes through Supabase under your pair code: the database only allows Connect's functions (no direct table access), and each needs the code, so only someone who knows it can send commands or read answers. Make a new code any time. Running your own copy? Run `supabase/connect.sql` in your project and set the URL and publishable key in the mod settings and `GD_CONNECT_SUPABASE_URL` / `GD_CONNECT_SUPABASE_KEY`. Never use a secret key.
 - Requests must carry the `X-GD-Connect` header, and anything sent from a web page is refused, so websites can't control GD.
 - Turn it off any time in the mod's settings ("Let Claude connect").
