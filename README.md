@@ -1,4 +1,4 @@
-# Connect: Claude ↔ Geometry Dash (Geode mod + MCP bridge)
+# Connect MCP AI: Claude / any MCP AI ↔ Geometry Dash (Geode mod + MCP bridge)
 
 Lets Claude control Geometry Dash on your PC or phone: build in the editor, open and play levels, and read/write level files.
 

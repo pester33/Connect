@@ -81,7 +81,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-build
-          name: Connect (GD 2.2081)
+          name: Connect MCP AI (GD 2.2081)
           make_latest: false
           files: |
             ${{ steps.build.outputs.build-output }}/*.geode

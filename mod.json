@@ -6,10 +6,10 @@
 		"ios": "2.2091"
 	},
 	"id": "pester.connect",
-	"name": "Connect",
-	"version": "v1.4.0",
+	"name": "Connect MCP AI",
+	"version": "v1.5.0",
 	"developer": "Pester",
-	"description": "Connects Claude or any AI app with MCP to Geometry Dash on PC or phone: build and decorate in the editor, see the screen, open and play levels. An AI cursor shows where it works.",
+	"description": "Lets Claude or any MCP AI app build, decorate and play in Geometry Dash on PC or phone, with deco presets, triggers, groups and screen view.",
 	"tags": [
 		"editor",
 		"utility"

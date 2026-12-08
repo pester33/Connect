@@ -1194,7 +1194,7 @@ static void installUpdate(std::string version) {
             Notification::create("Update failed to install", NotificationIcon::Error, 3.f)->show();
             return;
         }
-        createQuickPopup("Update installed", fmt::format("Connect <cg>{}</c> is installed.\nRestart GD to use it.", version),
+        createQuickPopup("Update installed", fmt::format("Connect MCP AI <cg>{}</c> is installed.\nRestart GD to use it.", version),
             "Later", "Restart", [](auto, bool restart) { if (restart) game::restart(true); });
     });
 }
@@ -1207,7 +1207,7 @@ static void checkForUpdate() {
         auto latest = VersionInfo::parse(utils::string::trim(res.string().unwrapOr("")));
         if (!latest || !(latest.unwrap() > Mod::get()->getVersion())) return;
         auto version = latest.unwrap().toVString();
-        createQuickPopup("Connect",
+        createQuickPopup("Connect MCP AI",
             fmt::format("A new version is out: <cg>{}</c> (you have {}).\nUpdate now?", version, Mod::get()->getVersion().toVString()),
             "Later", "Update", [version](auto, bool update) { if (update) installUpdate(version); });
     });
@@ -1226,7 +1226,7 @@ protected:
 
     bool init() {
         if (!Popup::init(W, H)) return false;
-        this->setTitle("Connect");
+        this->setTitle("Connect MCP AI");
         this->rebuild();
         this->schedule(schedule_selector(ConnectPopup::refresh), 1.f);
         return true;
@@ -1258,7 +1258,7 @@ protected:
             "chatFont.fnt", 0.6f, { W / 2, H - 50.f }, s_serverStarted ? ccColor3B { 140, 255, 140 } : ccColor3B { 255, 150, 150 });
         this->text("Pair code (for using another device):", "chatFont.fnt", 0.5f, { W / 2, H - 75.f }, { 200, 200, 200 });
 #else
-        this->text("Put this code in Claude Desktop:", "chatFont.fnt", 0.6f, { W / 2, H - 55.f }, { 200, 210, 255 });
+        this->text("Your pair code for the AI app:", "chatFont.fnt", 0.6f, { W / 2, H - 55.f }, { 200, 210, 255 });
 #endif
         auto codeBg = CCLayerColor::create({ 0, 0, 0, 90 }, 240.f, 36.f);
         codeBg->setPosition({ W / 2 - 120.f, H - 120.f });
@@ -1361,9 +1361,9 @@ class $modify(ConnectMenuLayer, MenuLayer) {
             firstTime = false;
             RelayPoller::get()->start();
             if (!s_serverError.empty()) {
-                Notification::create(fmt::format("Connect couldn't start: {}", s_serverError), NotificationIcon::Error, 5.f)->show();
+                Notification::create(fmt::format("Connect MCP AI couldn't start: {}", s_serverError), NotificationIcon::Error, 5.f)->show();
             } else if (s_serverStarted) {
-                Notification::create("Connect is ready for Claude", NotificationIcon::Success, 2.f)->show();
+                Notification::create("Connect MCP AI is ready", NotificationIcon::Success, 2.f)->show();
             }
 #ifndef GEODE_IS_DESKTOP
             Notification::create("Connect: tap the AI button for your pair code", NotificationIcon::Info, 3.f)->show();

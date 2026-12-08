@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Geometry Dash Connect: MCP bridge
+// Connect MCP AI: Geometry Dash MCP bridge
 // Claude starts this file; it passes Claude's tool calls to the Connect mod running inside GD
 // (a local server on 127.0.0.1, or GD on your phone through Supabase). No packages needed, just Node.js 18+.
 
@@ -13,7 +13,7 @@ const CODE = (process.env.GD_CONNECT_CODE || "").trim().toUpperCase();
 // the functions in supabase/connect.sql, and each needs the pair code)
 const SUPABASE_URL = (process.env.GD_CONNECT_SUPABASE_URL || "https://iquxydvgngzdgvuwjvve.supabase.co").replace(/\/+$/, "");
 const SUPABASE_KEY = process.env.GD_CONNECT_SUPABASE_KEY || "sb_publishable_nQXmv-XW2atY0H74aNL4bQ_hxR6Kp12";
-const SERVER_INFO = { name: "geometry-dash-connect", version: "1.4.0" };
+const SERVER_INFO = { name: "connect-mcp-ai", title: "Connect MCP AI (Geometry Dash)", version: "1.5.0" };
 
 // The name shown on the AI cursor in GD's editor. Taken from the AI app that connects
 // (Claude, Cursor, ChatGPT, Gemini, Copilot...), or set GD_CONNECT_AI_NAME to choose your own.
@@ -187,15 +187,26 @@ Easing: ${Object.entries(EASING).map(([k, v]) => `${v} ${k}`).join(", ")}
 1009 Ground 2 | 1010 Black | 1011 White | 1012 Lighter | 1013 MG | 1014 MG2
 Tip: glow and light objects look best on their own channel with blending on (gd_editor_set_color blending: true).
 
-## Objects checked on screen (more: gd_object_catalog, e.g. search "glow", "spike", "d_")
-- 1 block | 8 spike | 35 yellow pad | 36 yellow orb | 12 cube portal | 13 ship portal | 914 text
+## Objects checked on screen (more: gd_object_catalog, e.g. search "glow", "spike", "d_", or kind)
+- 1 grid block (default look) | 94 plain black block (can't be recolored) | 83 block with neon outline
+- 211 plain square that takes any color (main + detail): best for silhouettes and shapes; add 121 (no touch)
+  so the player passes through, and scale it with 128/129 instead of stacking many
+- 69-75 block outline pieces (edges/corners) | 8 spike | 35 yellow pad | 36 yellow orb | 12 cube portal | 13 ship portal | 914 text
 - Glow: 1011 full glow block (bright at the bottom, fades up) | 503 thin glow strip | 1012 corner glow |
   504, 505 corner glows | 1269-1273 glow slopes / small glow triangles
 - Light: 1886, 1888 big soft glow circles | 1887 small glow dot (stars, particles, windows)
 - Lines (no hitbox): 506, 507, 508 outline lines (507 straight, along the top of its cell) | 502 dot grid
 Rotate a glow to point it: rotation 90 = bright side on the left, -90 = right, flip_y = bright side on top.
 
+## Draw layers (save key 24, or z_layer in the tools)
+- back (-3): behind the gameplay. Background shapes MUST go here or they hide glows and lines.
+- front (7): over the blocks. Outlines on blocks MUST go here or the blocks cover them.
+- Inside a layer, z order (key 25) sorts: higher draws on top.
+
 ## Decorating well (the "tuff" look)
+- Fast start: gd_deco preset (neon_city, inferno, ice, toxic, void), then refine by hand.
+- Clean gameplay first: neon_blocks (black blocks, outer-edge outlines, top glow) beats default grid blocks.
+- Less glow reads better: top edges and the floor line, not every side. Never glow around spikes.
 - Pick one dark background and 1-2 accent colors per section; change them with color triggers at drops.
 - Light the gameplay: glow on every exposed edge of solid blocks (gd_deco style edge_glow), outlines (outline).
 - Build depth in layers: far background (big soft glows, skyline, z -9..-6), middle (structures, beams, z -5..-1),
@@ -249,6 +260,23 @@ async function setColor(call, channel, args) {
   await must(call, { cmd: "editor_set_color", channel, r, g, b, blending: args.blending ?? true, opacity: args.opacity ?? 1 });
 }
 
+// What an object is, from its sprite name. (GD's own type field reads 0 for objects made outside a
+// running level, so the sprite name is the reliable signal.)
+function kindFromFrame(frame = "") {
+  const f = frame.toLowerCase();
+  if (f.startsWith("edit_e") || f.includes("trigger")) return "trigger";
+  if (/spike|pit_|sawblade|_saw|thorn|d_spikes/.test(f)) return "hazard";
+  if (f.startsWith("portal_") || f.includes("portal")) return "portal";
+  if (/^ring_|gravring|dashring|ring_0/.test(f)) return "orb";
+  if (/^bump_|gravbump|jumppad/.test(f)) return "pad";
+  if (f.startsWith("d_") || f.includes("glow") || f.includes("light_") || f.includes("particle")) return "decoration";
+  if (/square|blockoutline|lightsquare|plank|block|brick|tile|pillar|slab/.test(f)) return "solid";
+  return "other";
+}
+
+const Z_LAYERS = { back: -3, front: 7 }; // checked on screen: -3 draws behind gameplay, 7 in front of blocks
+const zLayer = (v) => (v == null ? undefined : typeof v === "number" ? v : Z_LAYERS[v]);
+
 // Solid grid-aligned blocks in an area, as a set of "col,row" cells
 async function solidCells(call, area) {
   const d = await must(call, { cmd: "editor_get_objects", ...area, limit: 5000 });
@@ -259,9 +287,11 @@ async function solidCells(call, area) {
     for (const o of cat.objects) types[o.id] = o;
   }
   const cells = new Set();
+  cells.objects = [];
   for (const o of d.objects) {
     const t = types[o.id];
-    if (!t || t.type !== 0) continue; // solid only
+    if (!t || kindFromFrame(t.frame) !== "solid") continue; // real blocks only, never spikes or deco
+    if (o.groups?.length) continue; // moving blocks: leave them alone
     if (Math.abs(t.w - 30) > 1 || Math.abs(t.h - 30) > 1) continue;
     if (Math.abs(Math.abs(o.scale_x) - 1) > 0.01 || Math.abs(Math.abs(o.scale_y) - 1) > 0.01) continue;
     if (Math.round(o.rotation) % 90 !== 0) continue;
@@ -269,6 +299,7 @@ async function solidCells(call, area) {
     const r = Math.round((o.y - 15) / 30);
     if (Math.abs(15 + 30 * c - o.x) > 3 || Math.abs(15 + 30 * r - o.y) > 3) continue;
     cells.add(`${c},${r}`);
+    cells.objects.push({ ...o, c, r });
   }
   return cells;
 }
@@ -289,7 +320,7 @@ const DECO_STYLES = {
   async edge_glow(call, a) {
     const cells = await solidCells(call, { x_min: a.x_min, x_max: a.x_max, y_min: a.y_min ?? -100, y_max: a.y_max ?? 3000 });
     const ch = a.color_channel ?? 950;
-    await setColor(call, ch, a);
+    await setColor(call, ch, { opacity: 0.6, ...a });
     const out = [];
     const z = a.z_order ?? -1;
     const has = (c, r) => cells.has(`${c},${r}`);
@@ -298,7 +329,7 @@ const DECO_STYLES = {
       const extra = { 21: ch, 25: z, 32: a.scale };
       if (!has(c, r + 1)) out.push(obj(1011, ...cellXY(c, r + 1), extra));
       if (r > 0 && !has(c, r - 1)) out.push(obj(1011, ...cellXY(c, r - 1), { ...extra, 5: 1 }));
-      if (a.sides !== false) {
+      if (a.sides) {
         if (!has(c + 1, r)) out.push(obj(1011, ...cellXY(c + 1, r), { ...extra, 6: 90 }));
         if (!has(c - 1, r)) out.push(obj(1011, ...cellXY(c - 1, r), { ...extra, 6: -90 }));
       }
@@ -317,7 +348,7 @@ const DECO_STYLES = {
     for (const key of cells) {
       const [c, r] = key.split(",").map(Number);
       const [x, y] = cellXY(c, r);
-      const extra = { 21: ch, 25: a.z_order ?? 2 };
+      const extra = { 21: ch, 25: a.z_order ?? 3, 24: zLayer(a.z_layer ?? "front") };
       if (!has(c, r + 1)) out.push(obj(id, x, y, extra));
       if (r > 0 && !has(c, r - 1)) out.push(obj(id, x, y, { ...extra, 6: 180 }));
       if (!has(c + 1, r)) out.push(obj(id, x, y, { ...extra, 6: 90 }));
@@ -331,10 +362,16 @@ const DECO_STYLES = {
     const cells = await solidCells(call, { x_min: a.x_min, x_max: a.x_max, y_min: -100, y_max: 40 });
     const ch = a.color_channel ?? 952;
     await setColor(call, ch, a);
+    const id = a.thin === false ? 1011 : 503;
     const out = [];
-    for (let c = Math.ceil((a.x_min - 15) / 30); 15 + 30 * c <= a.x_max; c++) {
-      if (cells.has(`${c},0`)) continue;
-      out.push(obj(a.thin ? 503 : 1011, 15 + 30 * c, 15, { 21: ch, 25: a.z_order ?? -1 }));
+    const last = Math.floor((a.x_max - 15) / 30);
+    for (let c = Math.ceil((a.x_min - 15) / 30); c <= last; ) {
+      if (cells.has(`${c},0`)) { c++; continue; }
+      let e = c;
+      while (e <= last && !cells.has(`${e},0`)) e++;
+      const n = e - c;
+      out.push(obj(id, 15 + 30 * c + 15 * (n - 1), 15, { 21: ch, 25: a.z_order ?? -1, 128: n }));
+      c = e;
     }
     const uids = await addRaw(call, out);
     return { style: "ground_glow", added: uids.length, color_channel: ch };
@@ -435,29 +472,58 @@ const DECO_STYLES = {
   },
 
   async skyline(call, a) {
+    // solid tower silhouettes on the back layer: one stretched square per tower, glowing roofline, a few windows
     const rand = rng(a.seed ?? 5);
-    const ch = a.color_channel ?? 956;
-    const win = a.window_channel ?? ch;
-    await setColor(call, ch, a);
+    const ch = a.color_channel ?? 960;
+    const roof = a.roof_channel ?? 961;
+    const win = a.window_channel ?? 962;
+    if (a.rgb) await setColor(call, ch, { blending: false, ...a });
+    else await must(call, { cmd: "editor_set_color", channel: ch, r: 32, g: 11, b: 62 });
+    await must(call, { cmd: "editor_set_color", channel: roof, r: a.roof_rgb?.[0] ?? 190, g: a.roof_rgb?.[1] ?? 90, b: a.roof_rgb?.[2] ?? 255, blending: true, opacity: 0.7 });
+    await must(call, { cmd: "editor_set_color", channel: win, r: 255, g: 200, b: 120, blending: true, opacity: 0.8 });
     const out = [];
+    const lay = zLayer(a.z_layer ?? "back");
     let x = a.x_min;
     while (x < a.x_max) {
       const w = 2 + Math.floor(rand() * 3);
-      const h = (a.min_height ?? 4) + Math.floor(rand() * ((a.max_height ?? 9) - (a.min_height ?? 4) + 1));
-      for (let c = 0; c < w; c++) {
-        out.push(obj(507, x + 15 + 30 * c, 30 * h - 15, { 21: ch, 25: -6 }));
-        out.push(obj(1011, x + 15 + 30 * c, 30 * h + 15, { 21: ch, 25: -7 }));
+      const h = (a.min_height ?? 3) + Math.floor(rand() * ((a.max_height ?? 8) - (a.min_height ?? 3) + 1));
+      out.push(obj(211, x + 15 * w, 15 * h, { 21: ch, 22: ch, 25: -10, 24: lay, 121: 1, 128: w, 129: h }));
+      out.push(obj(503, x + 15 * w, 30 * h + 15, { 21: roof, 25: -9, 24: lay, 128: w }));
+      for (let r = 1; r < h; r += 2) for (let c = 0; c < w; c++) {
+        if (rand() < (a.windows ?? 0.3)) out.push(obj(1887, x + 15 + 30 * c, 15 + 30 * r, { 21: win, 32: 0.3, 25: -9, 24: lay }));
       }
-      for (let r = 0; r < h; r++) {
-        const cy = 15 + 30 * r;
-        out.push(obj(507, x, cy, { 21: ch, 25: -6, 6: 90 }));
-        out.push(obj(507, x + 30 * w, cy, { 21: ch, 25: -6, 6: 90 }));
-        if (r % 2) for (let c = 0; c < w; c++) if (rand() < 0.45) out.push(obj(1887, x + 15 + 30 * c, cy, { 21: win, 32: 0.35, 25: -6 }));
-      }
-      x += 30 * w + [30, 60, 90][Math.floor(rand() * 3)];
+      x += 30 * w + [0, 30, 60][Math.floor(rand() * 3)];
     }
     const uids = await addRaw(call, out);
-    return { style: "skyline", added: uids.length, color_channel: ch };
+    return { style: "skyline", added: uids.length, color_channel: ch, roof_channel: roof, window_channel: win };
+  },
+
+  async neon_blocks(call, a) {
+    // restyle the gameplay blocks: plain black blocks + bright outline on outer edges + soft glow on top
+    const cells = await solidCells(call, { x_min: a.x_min, x_max: a.x_max, y_min: a.y_min ?? -100, y_max: a.y_max ?? 3000 });
+    const lineCh = a.color_channel ?? 951;
+    const glowCh = a.glow_channel ?? 950;
+    await must(call, { cmd: "editor_set_color", channel: lineCh, r: a.rgb?.[0] ?? 0, g: a.rgb?.[1] ?? 235, b: a.rgb?.[2] ?? 255, blending: true, opacity: 1 });
+    await must(call, { cmd: "editor_set_color", channel: glowCh, r: a.glow_rgb?.[0] ?? 255, g: a.glow_rgb?.[1] ?? 70, b: a.glow_rgb?.[2] ?? 190, blending: true, opacity: 0.55 });
+    const replace = cells.objects.filter((o) => o.id !== 94);
+    if (replace.length) {
+      for (let i = 0; i < replace.length; i += 400) {
+        await must(call, { cmd: "editor_edit_objects", uids: replace.slice(i, i + 400).map((o) => o.uid), set: { id: 94 } });
+      }
+    }
+    const has = (c, r) => cells.has(`${c},${r}`);
+    const out = [];
+    const front = { 21: lineCh, 25: 3, 24: Z_LAYERS.front };
+    for (const key of cells) {
+      const [c, r] = key.split(",").map(Number);
+      const [x, y] = cellXY(c, r);
+      if (!has(c, r + 1)) { out.push(obj(507, x, y, front)); out.push(obj(1011, x, y + 30, { 21: glowCh, 25: -1 })); }
+      if (r > 0 && !has(c, r - 1)) { out.push(obj(507, x, y, { ...front, 6: 180 })); out.push(obj(1011, x, y - 30, { 21: glowCh, 25: -1, 5: 1 })); }
+      if (!has(c + 1, r)) out.push(obj(507, x, y, { ...front, 6: 90 }));
+      if (!has(c - 1, r)) out.push(obj(507, x, y, { ...front, 6: -90 }));
+    }
+    const uids = await addRaw(call, out);
+    return { style: "neon_blocks", restyled_blocks: replace.length, added: uids.length, line_channel: lineCh, glow_channel: glowCh };
   },
 
   async big_glows(call, a) {
@@ -475,6 +541,31 @@ const DECO_STYLES = {
     return { style: "big_glows", added: uids.length, color_channel: ch };
   },
 };
+
+// Whole looks in one go: each runs several styles with one palette
+const PALETTES = {
+  neon_city: { bg: [14, 5, 32], ground: [10, 4, 24], line: [0, 235, 255], glow: [255, 70, 190], back: [32, 11, 62], roof: [190, 90, 255], light: [140, 60, 255], stars: [255, 170, 240] },
+  inferno: { bg: [18, 2, 4], ground: [12, 0, 2], line: [255, 60, 40], glow: [255, 120, 0], back: [48, 6, 8], roof: [255, 40, 40], light: [200, 20, 20], stars: [255, 180, 120] },
+  ice: { bg: [4, 12, 30], ground: [2, 8, 20], line: [170, 240, 255], glow: [0, 160, 255], back: [10, 30, 60], roof: [120, 220, 255], light: [40, 120, 255], stars: [220, 250, 255] },
+  toxic: { bg: [4, 14, 6], ground: [2, 10, 4], line: [120, 255, 60], glow: [40, 255, 120], back: [10, 36, 14], roof: [140, 255, 80], light: [30, 200, 60], stars: [200, 255, 170] },
+  void: { bg: [4, 4, 8], ground: [0, 0, 4], line: [255, 255, 255], glow: [160, 160, 255], back: [16, 16, 28], roof: [200, 200, 255], light: [90, 90, 160], stars: [255, 255, 255] },
+};
+
+async function decoPreset(call, a) {
+  const p = PALETTES[a.preset] || PALETTES.neon_city;
+  const set = (channel, [r, g, b], extra = {}) => must(call, { cmd: "editor_set_color", channel, r, g, b, ...extra });
+  await set(1000, p.bg);
+  await set(1001, p.ground);
+  await set(1002, p.glow);
+  const area = { x_min: a.x_min, x_max: a.x_max, seed: a.seed };
+  const results = [];
+  results.push(await DECO_STYLES.neon_blocks(call, { ...area, rgb: p.line, glow_rgb: p.glow }));
+  results.push(await DECO_STYLES.ground_glow(call, { ...area, rgb: p.glow, opacity: 1 }));
+  if (a.background !== false) results.push(await DECO_STYLES.skyline(call, { ...area, rgb: p.back, roof_rgb: p.roof }));
+  results.push(await DECO_STYLES.big_glows(call, { ...area, rgb: p.light, opacity: 0.45, count: Math.max(4, Math.round((a.x_max - a.x_min) / 230)) }));
+  results.push(await DECO_STYLES.particles(call, { ...area, rgb: p.stars, count: Math.round((a.x_max - a.x_min) / 70), float: true }));
+  return { preset: a.preset || "neon_city", steps: results };
+}
 
 // ---------------------------------------------------------------------------
 // Triggers made easy
@@ -552,6 +643,7 @@ const objectFields = {
   detail_color: { type: "number", description: "Detail color channel ID" },
   editor_layer: { type: "number" },
   z_order: { type: "number" },
+  z_layer: { type: ["string", "number"], description: "back (behind gameplay) or front (over blocks), or a GD z layer number (save key 24)" },
   extra: {
     type: "object",
     description: "Any other GD object properties, as GD save keys to values (see gd_reference), e.g. {\"35\": \"0.5\"} for opacity",
@@ -601,14 +693,16 @@ const tools = [
         search: { type: "string", description: "Part of the sprite name, e.g. glow, spike, pulse, square, d_cloud" },
         from: { type: "number" }, to: { type: "number" },
         ids: { type: "array", items: { type: "number" } },
-        type: { type: "number", description: "Only this kind: 0 solid, 2 hazard, 7 decoration, 20 trigger, 25 slope (see the list in the answer)" },
+        kind: { type: "string", enum: ["solid", "hazard", "decoration", "trigger", "portal", "orb", "pad", "other"], description: "Only this kind (from the sprite name)" },
         details: { type: "boolean", description: "Add kind and size (slower; max 600)" },
         limit: { type: "number" },
       },
     },
     run: async (args, call) => {
-      const d = await must(call, { cmd: "object_catalog", ...args });
-      for (const o of d.objects) if (o.type !== undefined) o.kind = OBJECT_TYPES[o.type] || `type ${o.type}`;
+      const { kind, ...rest } = args;
+      const d = await must(call, { cmd: "object_catalog", ...rest, limit: kind ? 6000 : rest.limit });
+      if (kind) d.objects = d.objects.filter((o) => kindFromFrame(o.frame) === kind).slice(0, args.limit || 300);
+      for (const o of d.objects) { o.kind = kindFromFrame(o.frame); delete o.type; }
       return d;
     },
   },
@@ -811,12 +905,20 @@ const tools = [
       "Build a whole decoration layout in an area of the open level in one go. Styles: edge_glow (glow on every exposed edge of solid blocks), " +
       "outline (lines on block edges), ground_glow, big_glows (soft background lights), particles (stars/dust, optionally floating up), " +
       "rings (spinning rings of light, with rotate triggers), beams (background light beams that sway on the beat, with move triggers), " +
-      "pulse_beat (pulse triggers on a beat grid for a group or color), skyline (outlined neon towers with windows). " +
-      "Animated styles take free group IDs automatically. Give rgb to set the style's color channel. Check the result with gd_screenshot.",
+      "pulse_beat (pulse triggers on a beat grid for a group or color), skyline (solid tower silhouettes behind the level, glowing rooflines, windows), " +
+      "neon_blocks (restyle gameplay blocks: black blocks, bright outlines on outer edges, soft top glow). " +
+      "Or give preset (neon_city, inferno, ice, toxic, void) for a whole matching look in one go. " +
+      "Only real blocks get edge effects (spikes and deco are skipped). Animated styles take free group IDs automatically. " +
+      "Give rgb to set the style's color channel. Always check the result with gd_screenshot and adjust.",
     inputSchema: {
       type: "object",
       properties: {
-        style: { type: "string", enum: Object.keys(DECO_STYLES) },
+        style: { type: "string", enum: Object.keys(DECO_STYLES), description: "One style (or use preset instead)" },
+        preset: { type: "string", enum: Object.keys(PALETTES), description: "A whole look: blocks, ground, background, lights, stars" },
+        z_layer: { type: ["string", "number"], description: "back (behind gameplay) or front (over blocks), or a GD z layer number" },
+        roof_rgb: { type: "array", items: { type: "number" } }, glow_rgb: { type: "array", items: { type: "number" } },
+        windows: { type: "number", description: "skyline: share of lit windows 0-1" },
+        background: { type: "boolean", description: "preset: include the skyline (default true)" },
         ...area,
         y_min: { type: "number" }, y_max: { type: "number" },
         color_channel: { type: "number", description: "Channel the deco uses (each style has its own default, 950+)" },
@@ -824,8 +926,8 @@ const tools = [
         blending: { type: "boolean", description: "Default true when rgb is given" },
         opacity: { type: "number" },
         count: { type: "number" }, seed: { type: "number" }, scale: { type: "number" }, z_order: { type: "number" },
-        sides: { type: "boolean", description: "edge_glow: also glow the left/right sides (default true)" },
-        thin: { type: "boolean", description: "ground_glow: thin strip instead of full glow" },
+        sides: { type: "boolean", description: "edge_glow: also glow the left/right sides (default false: top/bottom only looks cleaner)" },
+        thin: { type: "boolean", description: "ground_glow: false for a tall glow (default thin strip)" },
         object_id: { type: "number", description: "outline: line object to use (default 507)" },
         float: { type: "boolean", description: "particles: drift upward" },
         float_distance: { type: "number" }, float_seconds: { type: "number" },
@@ -839,11 +941,12 @@ const tools = [
         min_height: { type: "number" }, max_height: { type: "number" }, window_channel: { type: "number" },
         group_from: { type: "number", description: "Look for free groups from this ID (default 900)" },
       },
-      required: ["style", "x_min", "x_max"],
+      required: ["x_min", "x_max"],
     },
     run: async (args, call) => {
+      if (args.preset) return decoPreset(call, args);
       const fn = DECO_STYLES[args.style];
-      if (!fn) throw new Error(`Unknown style ${args.style}`);
+      if (!fn) throw new Error(`Give a style (${Object.keys(DECO_STYLES).join(", ")}) or a preset (${Object.keys(PALETTES).join(", ")})`);
       return fn(call, args);
     },
   },
@@ -881,7 +984,7 @@ const tools = [
 ];
 
 const instructions =
-  "Controls a running Geometry Dash (with the Connect mod). Your moves show in GD's editor as an AI cursor with your name. Call gd_status first to see where the game is, and gd_reference " +
+  "Controls a running Geometry Dash (with the Connect MCP AI mod). Your moves show in GD's editor as an AI cursor with your name. Call gd_status first to see where the game is, and gd_reference " +
   "before building or decorating. Editor tools need a level open in the editor (gd_my_level_open or gd_my_level_new with open = edit). " +
   "Level units: one block = 30; the ground top is y = 0, the first block row is centered at y = 15. " +
   "Only add to a player's level unless they ask you to remove things, keep new animated deco in free groups (gd_editor_groups), " +
@@ -901,7 +1004,16 @@ async function runTool(name, args, call) {
       }
       return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out, null, 1) }], isError: false };
     }
-    const answer = await call({ cmd: tool.cmd, ...(args || {}) });
+    args = { ...(args || {}) };
+    // friendly z_layer ("back" / "front") -> GD save key 24
+    const withLayer = (o) => {
+      if (!o || o.z_layer == null) return o;
+      const { z_layer, ...rest } = o;
+      return { ...rest, extra: { ...(rest.extra || {}), 24: String(zLayer(z_layer)) } };
+    };
+    if (Array.isArray(args.objects)) args.objects = args.objects.map(withLayer);
+    if (args.set) args.set = withLayer(args.set);
+    const answer = await call({ cmd: tool.cmd, ...args });
     const text = answer.ok ? JSON.stringify(answer.data ?? "done", null, 1) : `Error: ${answer.error}`;
     return { content: [{ type: "text", text }], isError: !answer.ok };
   } catch (e) {
