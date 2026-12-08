@@ -106,3 +106,16 @@ Keep the URL private: it contains your pair code.
 - The phone connection goes through Supabase under your pair code: the database only allows Connect's functions (no direct table access), and each needs the code, so only someone who knows it can send commands or read answers. Make a new code any time. Running your own copy? Run `supabase/connect.sql` in your project and set the URL and publishable key in the mod settings and `GD_CONNECT_SUPABASE_URL` / `GD_CONNECT_SUPABASE_KEY`. Never use a secret key.
 - Requests must carry the `X-GD-Connect` header, and anything sent from a web page is refused, so websites can't control GD.
 - Turn it off any time in the mod's settings ("Let Claude connect").
+
+## Online connector on Supabase (no PC, no Vercel)
+For using GD on your phone with only the Claude app:
+1. Run `supabase/connect.sql` in your Supabase project (SQL Editor) if you haven't.
+2. Supabase → **Edge Functions** → **Deploy a new function** → **Via Editor**. Name it `connect-mcp`,
+   paste all of [`supabase/functions/connect-mcp/index.ts`](supabase/functions/connect-mcp/index.ts), Deploy.
+3. In that function's **Details / Settings**, turn **off** "Verify JWT" (Claude can't send a Supabase login).
+4. In Claude: **Customize > Connectors → + Add → Add custom connector**, URL:
+   `https://YOUR-PROJECT.supabase.co/functions/v1/connect-mcp?code=YOUR-PHONE-PAIR-CODE`
+5. Keep GD open on the phone (Android split screen, or Claude on another device).
+
+The URL holds your pair code: keep it private, and make a new code in GD if it leaks.
+

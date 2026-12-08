@@ -11,6 +11,8 @@ on:
       - "vercel.json"
       - ".vercelignore"
       - "**.md"
+      - "supabase/**"
+      - "scripts/**"
 
 jobs:
   build:
